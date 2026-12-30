@@ -126,7 +126,7 @@ fun NewSaleScreen(
     onUpdateCustomer: (String, String, String, String) -> Unit,
     onClearCart: () -> Unit,
     onBarcodeScanned: (String) -> ProductWithVariants?,
-    onCheckout: (List<PaymentEntry>, Double, Double, String, String, String, String, Boolean, Boolean) -> Unit,
+    onCheckout: (List<PaymentEntry>, Double, Double, String, String, String, String, Boolean, Boolean, Boolean) -> Unit,
     onCreateQuote: (
         customerName: String,
         customerCedula: String,
@@ -276,6 +276,39 @@ fun NewSaleScreen(
                             contentDescription = "Escanear código de barras",
                             tint = ChampagneBronze,
                             modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+
+            // Subtle free delivery promo banner in catalog when enabled in Más
+            if (settings.freeDeliveryEnabled && settings.freeDeliveryMinUsd > 0.0) {
+                Surface(
+                    color = SageTint,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SageSuccess.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                        .testTag("catalog_free_delivery_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.LocalShipping,
+                            contentDescription = null,
+                            tint = SageSuccess,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Delivery gratis en compras desde $${settings.formatFreeDeliveryMin()}",
+                            fontFamily = ChakraPetchFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            color = SageSuccess
                         )
                     }
                 }
@@ -798,8 +831,8 @@ fun NewSaleScreen(
                 onClearCart()
                 showCheckoutSheet = false
             },
-            onConfirmSale = { payments, changeUsd, changeBs, name, cedula, phone, notes, isWholesaleCustomer, applyDivisaDiscount ->
-                onCheckout(payments, changeUsd, changeBs, name, cedula, phone, notes, isWholesaleCustomer, applyDivisaDiscount)
+            onConfirmSale = { payments, changeUsd, changeBs, name, cedula, phone, notes, isWholesaleCustomer, applyDivisaDiscount, includeDelivery ->
+                onCheckout(payments, changeUsd, changeBs, name, cedula, phone, notes, isWholesaleCustomer, applyDivisaDiscount, includeDelivery)
                 showCheckoutSheet = false
             }
         )
@@ -1127,7 +1160,12 @@ private fun DeliveryQuoteDialog(
     var phone by remember { mutableStateOf(cart.customerPhone) }
     var deliveryAddress by remember { mutableStateOf("") }
     var deliveryCostText by remember {
-        mutableStateOf(String.format("%.2f", settings.deliveryZones.firstOrNull()?.costUsd ?: 0.0))
+        val initialCost = if (settings.standardDeliveryCostUsd > 0.009) {
+            settings.standardDeliveryCostUsd
+        } else {
+            settings.deliveryZones.firstOrNull()?.costUsd ?: 0.0
+        }
+        mutableStateOf(String.format("%.2f", initialCost))
     }
     var deliveryNote by remember { mutableStateOf("") }
     var validityText by remember { mutableStateOf("Válido por 24 horas") }
@@ -1139,8 +1177,15 @@ private fun DeliveryQuoteDialog(
     val productsSubtotalUsd = cart.items.sumOf { it.grossUsd }
     val wholesaleSavingsUsd = if (applyWholesale) wholesaleEval.totalSavingsUsd else 0.0
     val manualItemsDiscUsd = cart.items.sumOf { it.discountUsd - it.wholesaleUnitSavingsUsd }
-    val deliveryCostUsd = if (isDelivery) (deliveryCostText.replace(",", ".").toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0) else 0.0
-    val finalTotalUsd = (productsSubtotalUsd - wholesaleSavingsUsd - manualItemsDiscUsd + deliveryCostUsd).coerceAtLeast(0.0)
+    val netProductsUsd = (productsSubtotalUsd - wholesaleSavingsUsd - manualItemsDiscUsd).coerceAtLeast(0.0)
+    val qualifiesFreeDelivery = isDelivery &&
+        settings.freeDeliveryEnabled &&
+        settings.freeDeliveryMinUsd > 0.0 &&
+        netProductsUsd + 0.0001 >= settings.freeDeliveryMinUsd
+    val rawDeliveryCostUsd = if (isDelivery) (deliveryCostText.replace(",", ".").toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0) else 0.0
+    val deliveryCostUsd = if (qualifiesFreeDelivery) 0.0 else rawDeliveryCostUsd
+    val deliveryLabel = if (qualifiesFreeDelivery) "Delivery (Gratis +$${settings.formatFreeDeliveryMin()})" else "Delivery"
+    val finalTotalUsd = (netProductsUsd + deliveryCostUsd).coerceAtLeast(0.0)
     val bcvTotalBs = finalTotalUsd * settings.bcvRate
     val binanceTotalBs = finalTotalUsd * settings.binanceRate
 
@@ -1159,7 +1204,7 @@ private fun DeliveryQuoteDialog(
         appendLine("━━━━━━━━━━━━━━━━")
         appendLine("Subtotal productos: ${Formatters.usd(productsSubtotalUsd)}")
         if (wholesaleSavingsUsd > 0.009) appendLine("Ahorro al mayor (SKU): -${Formatters.usd(wholesaleSavingsUsd)}")
-        if (isDelivery) appendLine("Delivery: ${Formatters.usd(deliveryCostUsd)}")
+        if (isDelivery) appendLine("$deliveryLabel: ${Formatters.usd(deliveryCostUsd)}")
         appendLine("*TOTAL USD:* ${Formatters.usd(finalTotalUsd)}")
         appendLine("BCV (${Formatters.rate(settings.bcvRate)}): ${Formatters.bs(bcvTotalBs)}")
         appendLine("Binance USDT (${Formatters.rate(settings.binanceRate)}): ${Formatters.bs(binanceTotalBs)}")
@@ -1365,8 +1410,19 @@ private fun DeliveryQuoteDialog(
                         }
                         if (isDelivery) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Costo delivery", fontFamily = FredokaFamily, fontSize = 12.sp, color = StoneGray)
-                                Text(Formatters.usd(deliveryCostUsd), fontFamily = FredokaFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                Text(
+                                    deliveryLabel,
+                                    fontFamily = FredokaFamily,
+                                    fontSize = 12.sp,
+                                    color = if (qualifiesFreeDelivery) SageSuccess else StoneGray
+                                )
+                                Text(
+                                    Formatters.usd(deliveryCostUsd),
+                                    fontFamily = FredokaFamily,
+                                    fontWeight = if (qualifiesFreeDelivery) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 12.sp,
+                                    color = if (qualifiesFreeDelivery) SageSuccess else DeepGraphite
+                                )
                             }
                         }
                         HorizontalDivider(color = BorderSoft, modifier = Modifier.padding(vertical = 2.dp))

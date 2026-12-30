@@ -18,16 +18,20 @@ import com.example.data.CashShiftEntity
 import com.example.data.ColorVariantEntity
 import com.example.data.CustomerEntity
 import com.example.data.DeliveryZone
+import com.example.data.DivisaDiscountApplyMode
+import com.example.data.DivisaDiscountMethods
 import com.example.data.ExpenseCategories
 import com.example.data.ExpensePaymentMethods
 import com.example.data.FiadoAccountEntity
 import com.example.data.FiadoWithPayments
 import com.example.data.ImportDuplicateMode
+import com.example.data.InvoiceReceiptHelper
 import com.example.data.InvoiceWithItems
 import com.example.data.MonthlyDashboard
 import com.example.data.ParsedImportRow
 import com.example.data.PaymentEntry
 import com.example.data.PaymentMethod
+import com.example.data.P2PExchangeEntity
 import com.example.data.ProductEntity
 import com.example.data.ProductWithVariants
 import com.example.data.ProfitMarginEvaluator
@@ -43,6 +47,7 @@ import com.example.data.SettingsRepository
 import com.example.data.ShiftSummary
 import com.example.data.StoreSettings
 import com.example.data.TopSeller
+import com.example.data.UsdtAccountingHelper
 import com.example.data.WholesaleCalculator
 import com.example.data.WholesaleEvaluation
 import com.example.data.WholesaleRateType
@@ -133,6 +138,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val expenses: StateFlow<List<CashExpenseEntity>> = repository.expensesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val p2pExchanges: StateFlow<List<P2PExchangeEntity>> = repository.p2pExchangesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val refunds: StateFlow<List<RefundWithItems>> = repository.refundsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -140,20 +148,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeShift,
         invoices,
         expenses,
-        refunds,
-        settings
-    ) { shift, allInvoices, allExpenses, allRefunds, st ->
-        computeShiftSummary(shift, allInvoices, allExpenses, allRefunds, st)
+        combine(refunds, p2pExchanges, settings) { refs, p2ps, st -> Triple(refs, p2ps, st) }
+    ) { shift, allInvoices, allExpenses, (allRefunds, allP2p, st) ->
+        computeShiftSummary(shift, allInvoices, allExpenses, allRefunds, allP2p, st)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ShiftSummary(null))
 
     val monthlyDashboard: StateFlow<MonthlyDashboard> = combine(
         invoices,
         fiadoAccounts,
         expenses,
-        refunds,
-        settings
-    ) { allInvoices, allFiados, allExpenses, allRefunds, st ->
-        computeMonthlyDashboard(allInvoices, allFiados, allExpenses, allRefunds, st)
+        combine(refunds, p2pExchanges, settings) { refs, p2ps, st -> Triple(refs, p2ps, st) }
+    ) { allInvoices, allFiados, allExpenses, (allRefunds, allP2p, st) ->
+        computeMonthlyDashboard(allInvoices, allFiados, allExpenses, allRefunds, allP2p, st)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MonthlyDashboard())
 
     val lowStockCount: StateFlow<Int> = products.combine(settings) { list, _ ->
@@ -704,6 +710,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveDeliveryConfig(
+        freeDeliveryEnabled: Boolean,
+        freeDeliveryMinUsd: Double,
+        standardDeliveryCostUsd: Double
+    ) {
+        viewModelScope.launch {
+            settingsRepo.updateDeliveryConfig(freeDeliveryEnabled, freeDeliveryMinUsd, standardDeliveryCostUsd)
+            showMessage(
+                if (freeDeliveryEnabled) "Delivery gratis activo desde $${if (freeDeliveryMinUsd % 1.0 == 0.0) freeDeliveryMinUsd.toInt() else freeDeliveryMinUsd}"
+                else "Configuración de delivery guardada"
+            )
+        }
+    }
+
+    fun saveDivisaDiscountConfig(
+        enabled: Boolean,
+        value: Double,
+        isPercent: Boolean,
+        applyMode: DivisaDiscountApplyMode,
+        methods: DivisaDiscountMethods
+    ) {
+        viewModelScope.launch {
+            settingsRepo.updateDivisaDiscountConfig(enabled, value, isPercent, applyMode, methods)
+            showMessage(
+                if (enabled) "Descuento en divisa guardado"
+                else "Descuento en divisa desactivado"
+            )
+        }
+    }
+
     fun clearCart() {
         val defaultRate = settings.value.defaultRateType
         _cart.value = CartUiState(rateType = defaultRate)
@@ -743,21 +779,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         customerPhone: String,
         notes: String,
         isWholesaleCustomer: Boolean = false,
-        applyDivisaDiscount: Boolean = false
+        applyDivisaDiscount: Boolean = false,
+        includeDelivery: Boolean = false
     ) {
         val currentCart = _cart.value
         if (currentCart.items.isEmpty()) return
         val rateValue = settings.value.rateFor(currentCart.rateType)
+        val st = settings.value
         val hasWholesaleApplied = currentCart.items.any { it.wholesaleApplied && it.isWholesaleEligible }
-        val hasDivisaPayment = payments.any { it.method == PaymentMethod.EFECTIVO_USD || it.method == PaymentMethod.ZELLE_BINANCE }
-        val hasNonDivisaPayment = payments.any { !it.method.isUsd || it.method.isCredit }
-        val autoDivisaDiscountUsd = if (applyDivisaDiscount && hasDivisaPayment && !hasNonDivisaPayment && !hasWholesaleApplied) {
-            currentCart.divisaSavingsTotalUsd
+        val isSingleDivisaPayment = payments.size == 1 && st.matchesDivisaPaymentMethod(payments.first().method)
+        val autoDivisaDiscountUsd = if (
+            st.divisaDiscountEnabled &&
+            applyDivisaDiscount &&
+            isSingleDivisaPayment &&
+            !hasWholesaleApplied
+        ) {
+            st.computeDivisaDiscountUsd(currentCart.subtotalUsd, currentCart.divisaSavingsTotalUsd)
         } else 0.0
-        val totalDiscountUsd = autoDivisaDiscountUsd.coerceAtMost(currentCart.subtotalUsd)
+        val totalDiscountUsd = InvoiceReceiptHelper.round2(autoDivisaDiscountUsd.coerceAtMost(currentCart.subtotalUsd))
+        val deliveryEval = st.evaluateDelivery(includeDelivery, currentCart.subtotalUsd)
+        val itemsForSale = if (deliveryEval.included) {
+            currentCart.items + CartItem(
+                key = "delivery_line_item",
+                productId = null,
+                productName = deliveryEval.label,
+                colorName = InvoiceReceiptHelper.DELIVERY_MARKER,
+                unitPriceUsd = deliveryEval.costUsd,
+                unitCostUsd = 0.0,
+                quantity = 1.0,
+                isManualService = true
+            )
+        } else {
+            currentCart.items
+        }
         viewModelScope.launch {
             val invoice = repository.completeSale(
-                cartItems = currentCart.items,
+                cartItems = itemsForSale,
                 customerName = customerName,
                 customerCedula = customerCedula,
                 customerPhone = customerPhone,
@@ -1029,23 +1086,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         amount: Double,
         isUsd: Boolean,
         category: String = ExpenseCategories.OTROS,
-        paymentMethod: String = if (isUsd) ExpensePaymentMethods.EFECTIVO_USD else ExpensePaymentMethods.EFECTIVO_BS,
+        paymentMethod: String = if (isUsd) ExpensePaymentMethods.EFECTIVO_USD else ExpensePaymentMethods.PAGO_MOVIL,
         timestamp: Long = System.currentTimeMillis()
     ) {
         val shiftId = activeShift.value?.id ?: 0L
-        val rateValue = settings.value.rateFor(settings.value.defaultRateType)
+        val usdtRate = settings.value.binanceRate.takeIf { it > 0.0 } ?: settings.value.bcvRate
         viewModelScope.launch {
             repository.addExpense(
                 shiftId = shiftId,
                 description = description,
                 amount = amount,
                 isUsd = isUsd,
-                rateValue = rateValue,
+                usdtRate = usdtRate,
                 category = category,
                 paymentMethod = paymentMethod,
                 timestamp = timestamp
             )
-            showMessage("Gasto registrado correctamente")
+            showMessage("Gasto registrado en base USDT")
         }
     }
 
@@ -1056,6 +1113,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun recordP2PExchange(
+        amountBs: Double,
+        binanceRateUsed: Double,
+        notes: String = ""
+    ) {
+        val shiftId = activeShift.value?.id ?: 0L
+        val refRate = settings.value.binanceRate.takeIf { it > 0.0 } ?: binanceRateUsed
+        viewModelScope.launch {
+            val saved = repository.recordP2PExchange(
+                shiftId = shiftId,
+                amountBs = amountBs,
+                binanceRateUsed = binanceRateUsed,
+                referenceUsdtRate = refRate,
+                notes = notes
+            )
+            val adjStr = if (kotlin.math.abs(saved.exchangeAdjustmentUsdt) > 0.004) {
+                val sign = if (saved.exchangeAdjustmentUsdt > 0) "+" else ""
+                " (Ajuste P2P: $sign${com.example.utils.Formatters.usdt(saved.exchangeAdjustmentUsdt)})"
+            } else ""
+            showMessage("Cambio P2P registrado: ${com.example.utils.Formatters.usdt(saved.usdtReceived)}$adjStr")
+        }
+    }
+
     // --- SETTINGS & BACKUP ---
     fun saveBusinessInfo(
         storeName: String,
@@ -1063,10 +1143,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         address: String,
         phone: String,
         thankYouMessage: String,
-        logoUri: String
+        logoUri: String,
+        email: String
     ) {
         viewModelScope.launch {
-            settingsRepo.updateBusinessInfo(storeName, rif, address, phone, thankYouMessage, logoUri)
+            settingsRepo.updateBusinessInfo(
+                storeName = storeName,
+                rif = rif,
+                address = address,
+                phone = phone,
+                thankYouMessage = thankYouMessage,
+                logoUri = logoUri,
+                email = email
+            )
             showMessage("Datos del negocio actualizados")
         }
     }
@@ -1140,60 +1229,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- COMPUTATIONS ---
+    // --- COMPUTATIONS (100% Binance USDT Internal Accounting) ---
     private fun computeShiftSummary(
         shift: CashShiftEntity?,
         allInvoices: List<InvoiceWithItems>,
         allExpenses: List<CashExpenseEntity>,
         allRefunds: List<RefundWithItems>,
+        allP2p: List<P2PExchangeEntity>,
         st: StoreSettings
     ): ShiftSummary {
         if (shift == null) return ShiftSummary(null)
+        val currentUsdtRate = if (st.binanceRate > 0.0) st.binanceRate else st.bcvRate.coerceAtLeast(1.0)
+        val invoiceBinanceById = allInvoices.associate { it.invoice.id to UsdtAccountingHelper.usdtRateForInvoice(it.invoice, currentUsdtRate) }
+
         val shiftInvoices = allInvoices.filter { it.invoice.timestamp >= shift.openedAt }
         val shiftExpenses = allExpenses.filter { it.shiftId == shift.id || it.timestamp >= shift.openedAt }
         val shiftRefunds = allRefunds.filter { it.refund.shiftId == shift.id || it.refund.timestamp >= shift.openedAt }
+        val shiftP2p = allP2p.filter { it.shiftId == shift.id || it.timestamp >= shift.openedAt }
 
         val usdMap = mutableMapOf<PaymentMethod, Double>()
         val bsMap = mutableMapOf<PaymentMethod, Double>()
+        var grossCollectedBsUsdt = 0.0
+        var grossSalesUsdt = 0.0
         shiftInvoices.forEach { iwi ->
+            val invUsdtRate = UsdtAccountingHelper.usdtRateForInvoice(iwi.invoice, currentUsdtRate)
+            grossSalesUsdt += UsdtAccountingHelper.realSaleUsdt(iwi, currentUsdtRate)
             iwi.payments.forEach { p ->
                 if (p.method.isUsd) {
-                    usdMap[p.method] = (usdMap[p.method] ?: 0.0) + p.amountOriginal
-                } else {
-                    bsMap[p.method] = (bsMap[p.method] ?: 0.0) + p.amountOriginal
+                    usdMap[p.method] = (usdMap[p.method] ?: 0.0) + InvoiceReceiptHelper.round2(p.amountOriginal)
+                } else if (!p.method.isCredit) {
+                    val bsAmt = InvoiceReceiptHelper.round2(p.amountOriginal)
+                    bsMap[p.method] = (bsMap[p.method] ?: 0.0) + bsAmt
+                    grossCollectedBsUsdt += InvoiceReceiptHelper.round2(bsAmt / invUsdtRate)
                 }
             }
         }
 
         val refundUsdMap = mutableMapOf<PaymentMethod, Double>()
         val refundBsMap = mutableMapOf<PaymentMethod, Double>()
+        var totalRefundsUsdt = 0.0
+        var refundedBsUsdt = 0.0
         shiftRefunds.forEach { rw ->
             val m = rw.method
+            val invUsdtRate = invoiceBinanceById[rw.refund.invoiceId] ?: currentUsdtRate
+            val refUsdt = UsdtAccountingHelper.realRefundUsdt(rw, invUsdtRate, currentUsdtRate)
+            totalRefundsUsdt += refUsdt
             if (m.isUsd) {
                 refundUsdMap[m] = (refundUsdMap[m] ?: 0.0) + rw.refund.amountUsd
-            } else {
+            } else if (!m.isCredit) {
                 refundBsMap[m] = (refundBsMap[m] ?: 0.0) + rw.refund.amountBs
+                refundedBsUsdt += refUsdt
             }
         }
 
-        val changeUsdGiven = shiftInvoices.sumOf { it.invoice.changeUsd }
-        val changeBsGiven = shiftInvoices.sumOf { it.invoice.changeBs }
-        val expUsd = shiftExpenses.sumOf { it.amountUsd }
-        val expBs = shiftExpenses.sumOf { it.amountBs }
+        val changeUsdGiven = InvoiceReceiptHelper.round2(shiftInvoices.sumOf { it.invoice.changeUsd })
+        val changeBsGiven = InvoiceReceiptHelper.round2(shiftInvoices.sumOf { it.invoice.changeBs })
+        val changeBsUsdt = InvoiceReceiptHelper.round2(
+            shiftInvoices.sumOf { iwi ->
+                val r = UsdtAccountingHelper.usdtRateForInvoice(iwi.invoice, currentUsdtRate)
+                if (r > 0.0) InvoiceReceiptHelper.round2(iwi.invoice.changeBs / r) else 0.0
+            }
+        )
+
+        val expFromBs = InvoiceReceiptHelper.round2(shiftExpenses.filter { it.isBsExpense }.sumOf { it.effectiveOriginalAmount })
+        val expFromBsUsdt = InvoiceReceiptHelper.round2(shiftExpenses.filter { it.isBsExpense }.sumOf { it.effectiveRealUsdt(currentUsdtRate) })
+        val expFromDivisasUsdt = InvoiceReceiptHelper.round2(shiftExpenses.filterNot { it.isBsExpense }.sumOf { it.effectiveRealUsdt(currentUsdtRate) })
+        val expTotalUsdt = InvoiceReceiptHelper.round2(expFromBsUsdt + expFromDivisasUsdt)
+
         val cashExpUsd = shiftExpenses
-            .filter { it.paymentMethod == ExpensePaymentMethods.EFECTIVO_USD }
-            .sumOf { it.amountUsd }
+            .filter { !it.isBsExpense && it.paymentMethod == ExpensePaymentMethods.EFECTIVO_USD }
+            .sumOf { it.effectiveRealUsdt(currentUsdtRate) }
         val cashExpBs = shiftExpenses
-            .filter { it.paymentMethod == ExpensePaymentMethods.EFECTIVO_BS }
-            .sumOf { it.amountBs }
+            .filter { it.isBsExpense && it.paymentMethod == ExpensePaymentMethods.EFECTIVO_BS }
+            .sumOf { it.effectiveOriginalAmount }
 
         val cashRefundUsd = refundUsdMap[PaymentMethod.EFECTIVO_USD] ?: 0.0
         val cashRefundBs = refundBsMap[PaymentMethod.EFECTIVO_BS] ?: 0.0
 
-        val totalRefundsUsd = shiftRefunds.sumOf { it.refund.amountUsd }
         val totalRefundsBs = shiftRefunds.sumOf { it.refund.amountBs }
 
-        // Deduct non-fiado refunds from net method totals as well
         val netUsdMap = usdMap.toMutableMap()
         refundUsdMap.forEach { (m, rAmt) ->
             if (!m.isCredit) {
@@ -1209,6 +1323,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val cashUsdIn = usdMap[PaymentMethod.EFECTIVO_USD] ?: 0.0
         val cashBsIn = bsMap[PaymentMethod.EFECTIVO_BS] ?: 0.0
+        val nonCreditRefundsUsd = refundUsdMap.values.sum()
+        val nonCreditRefundsBs = refundBsMap.values.sum()
+
+        val collectedDivisasUsd = InvoiceReceiptHelper.round2((usdMap.values.sum() - changeUsdGiven - nonCreditRefundsUsd).coerceAtLeast(0.0))
+        val collectedBs = InvoiceReceiptHelper.round2((bsMap.values.sum() - changeBsGiven - nonCreditRefundsBs).coerceAtLeast(0.0))
+        val collectedBsUsdt = InvoiceReceiptHelper.round2((grossCollectedBsUsdt - changeBsUsdt - refundedBsUsdt).coerceAtLeast(0.0))
+
+        val p2pBsTransferred = InvoiceReceiptHelper.round2(shiftP2p.sumOf { it.amountBs })
+        val p2pUsdtReceived = InvoiceReceiptHelper.round2(shiftP2p.sumOf { it.usdtReceived })
+        val p2pAdjUsdt = InvoiceReceiptHelper.round2(shiftP2p.sumOf { it.exchangeAdjustmentUsdt })
+
+        val bankAvailableBs = InvoiceReceiptHelper.round2(
+            (shift.openingBs + collectedBs - expFromBs - p2pBsTransferred).coerceAtLeast(0.0)
+        )
+        val bankAvailableUsdt = InvoiceReceiptHelper.round2(
+            if (currentUsdtRate > 0.0) bankAvailableBs / currentUsdtRate else 0.0
+        )
+        val divisasAvailableUsdt = InvoiceReceiptHelper.round2(
+            (shift.openingUsd + collectedDivisasUsd - expFromDivisasUsdt + p2pUsdtReceived).coerceAtLeast(0.0)
+        )
+        val totalRealCashUsdt = InvoiceReceiptHelper.round2(divisasAvailableUsdt + bankAvailableUsdt)
+
+        val netShiftSalesUsdt = InvoiceReceiptHelper.round2((grossSalesUsdt - totalRefundsUsdt).coerceAtLeast(0.0))
+        val netShiftSalesBsRef = InvoiceReceiptHelper.round2(netShiftSalesUsdt * currentUsdtRate)
 
         return ShiftSummary(
             shift = shift,
@@ -1216,16 +1354,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             bsByMethod = netBsMap,
             refundsUsdByMethod = refundUsdMap,
             refundsBsByMethod = refundBsMap,
-            expensesUsd = expUsd,
-            expensesBs = expBs,
-            refundsUsd = totalRefundsUsd,
-            refundsBs = totalRefundsBs,
+            expensesUsd = expTotalUsdt,
+            expensesBs = expFromBs,
+            expensesFromBs = expFromBs,
+            expensesFromBsUsdt = expFromBsUsdt,
+            expensesFromDivisasUsdt = expFromDivisasUsdt,
+            refundsUsd = InvoiceReceiptHelper.round2(totalRefundsUsdt),
+            refundsBs = InvoiceReceiptHelper.round2(totalRefundsBs),
             refundsCount = shiftRefunds.size,
-            expectedCashUsd = (shift.openingUsd + cashUsdIn - changeUsdGiven - cashExpUsd - cashRefundUsd).coerceAtLeast(0.0),
-            expectedCashBs = (shift.openingBs + cashBsIn - changeBsGiven - cashExpBs - cashRefundBs).coerceAtLeast(0.0),
+            expectedCashUsd = InvoiceReceiptHelper.round2((shift.openingUsd + cashUsdIn - changeUsdGiven - cashExpUsd - cashRefundUsd).coerceAtLeast(0.0)),
+            expectedCashBs = InvoiceReceiptHelper.round2((shift.openingBs + cashBsIn - changeBsGiven - cashExpBs - cashRefundBs).coerceAtLeast(0.0)),
             shiftSalesCount = shiftInvoices.size,
-            shiftTotalSalesUsd = (shiftInvoices.sumOf { it.invoice.totalUsd } - totalRefundsUsd).coerceAtLeast(0.0),
-            shiftTotalSalesBs = (shiftInvoices.sumOf { it.invoice.totalBs } - totalRefundsBs).coerceAtLeast(0.0)
+            shiftTotalSalesUsd = netShiftSalesUsdt,
+            shiftTotalSalesBs = netShiftSalesBsRef,
+            collectedDivisasUsd = collectedDivisasUsd,
+            collectedBs = collectedBs,
+            collectedBsUsdt = collectedBsUsdt,
+            p2pBsTransferred = p2pBsTransferred,
+            p2pUsdtReceived = p2pUsdtReceived,
+            p2pAdjustmentUsdt = p2pAdjUsdt,
+            bankAvailableBs = bankAvailableBs,
+            bankAvailableUsdt = bankAvailableUsdt,
+            divisasAvailableUsdt = divisasAvailableUsdt,
+            totalRealCashUsdt = totalRealCashUsdt
         )
     }
 
@@ -1234,8 +1385,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         allFiados: List<FiadoWithPayments>,
         allExpenses: List<CashExpenseEntity>,
         allRefunds: List<RefundWithItems>,
+        allP2p: List<P2PExchangeEntity>,
         st: StoreSettings
     ): MonthlyDashboard {
+        val currentUsdtRate = if (st.binanceRate > 0.0) st.binanceRate else st.bcvRate.coerceAtLeast(1.0)
+        val invoiceBinanceById = allInvoices.associate { it.invoice.id to UsdtAccountingHelper.usdtRateForInvoice(it.invoice, currentUsdtRate) }
+
         val cal = Calendar.getInstance()
         val curMonth = cal.get(Calendar.MONTH)
         val curYear = cal.get(Calendar.YEAR)
@@ -1252,26 +1407,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cal.timeInMillis = rw.refund.timestamp
             cal.get(Calendar.MONTH) == curMonth && cal.get(Calendar.YEAR) == curYear
         }
+        val monthP2p = allP2p.filter { ex ->
+            cal.timeInMillis = ex.timestamp
+            cal.get(Calendar.MONTH) == curMonth && cal.get(Calendar.YEAR) == curYear
+        }
 
-        val grossSalesUsd = monthInvoices.sumOf { it.invoice.totalUsd }
-        val grossSalesBs = monthInvoices.sumOf { it.invoice.totalBs }
-        val totalRefundsUsd = monthRefunds.sumOf { it.refund.amountUsd }
+        val grossSalesUsdt = monthInvoices.sumOf { UsdtAccountingHelper.realSaleUsdt(it, currentUsdtRate) }
+        val totalRefundsUsdt = monthRefunds.sumOf { rw ->
+            val invRate = invoiceBinanceById[rw.refund.invoiceId] ?: currentUsdtRate
+            UsdtAccountingHelper.realRefundUsdt(rw, invRate, currentUsdtRate)
+        }
         val totalRefundsBs = monthRefunds.sumOf { it.refund.amountBs }
 
-        val totalSalesUsd = (grossSalesUsd - totalRefundsUsd).coerceAtLeast(0.0)
-        val totalSalesBs = (grossSalesBs - totalRefundsBs).coerceAtLeast(0.0)
+        val totalSalesUsdt = InvoiceReceiptHelper.round2((grossSalesUsdt - totalRefundsUsdt).coerceAtLeast(0.0))
+        val totalSalesBsRef = InvoiceReceiptHelper.round2(totalSalesUsdt * currentUsdtRate)
 
-        val grossCostUsd = monthInvoices.sumOf { iwi ->
+        val grossCostUsdt = monthInvoices.sumOf { iwi ->
             iwi.items.sumOf { it.unitCostUsd * it.quantity }
         }
-        val refundedCostUsd = monthRefunds.sumOf { it.refund.totalCostUsd }
-        val totalCostUsd = (grossCostUsd - refundedCostUsd).coerceAtLeast(0.0)
+        val refundedCostUsdt = monthRefunds.sumOf { it.refund.totalCostUsd }
+        val totalCostUsdt = InvoiceReceiptHelper.round2((grossCostUsdt - refundedCostUsdt).coerceAtLeast(0.0))
 
-        val totalExpensesUsd = monthExpenses.sumOf { exp ->
-            if (exp.amountUsd > 0.0) exp.amountUsd
-            else exp.amountBs / st.rateFor(st.defaultRateType)
-        }
-        val fiadoPending = allFiados.sumOf { it.account.balanceUsd }
+        val totalExpensesUsdt = InvoiceReceiptHelper.round2(
+            monthExpenses.sumOf { UsdtAccountingHelper.realExpenseUsdt(it, currentUsdtRate) }
+        )
+        val p2pAdjustmentUsdt = InvoiceReceiptHelper.round2(monthP2p.sumOf { it.exchangeAdjustmentUsdt })
+        val fiadoPending = InvoiceReceiptHelper.round2(allFiados.sumOf { it.account.balanceUsd })
 
         val sellerMap = mutableMapOf<Pair<String, String?>, Pair<Double, Double>>()
         monthInvoices.forEach { iwi ->
@@ -1296,22 +1457,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .sortedByDescending { it.unitsSold }
             .take(5)
 
-        val netProfitUsd = totalSalesUsd - totalCostUsd - totalExpensesUsd
-        val hasSales = totalSalesUsd > 0.001
-        val grossMarginPct = if (hasSales) ((totalSalesUsd - totalCostUsd) / totalSalesUsd) * 100.0 else 0.0
-        val netMarginPct = if (hasSales) (netProfitUsd / totalSalesUsd) * 100.0 else 0.0
+        val netProfitUsdt = InvoiceReceiptHelper.round2(totalSalesUsdt - totalCostUsdt - totalExpensesUsdt + p2pAdjustmentUsdt)
+        val hasSales = totalSalesUsdt > 0.001
+        val grossMarginPct = if (hasSales) ((totalSalesUsdt - totalCostUsdt) / totalSalesUsdt) * 100.0 else 0.0
+        val netMarginPct = if (hasSales) (netProfitUsdt / totalSalesUsdt) * 100.0 else 0.0
         val grossMarginLevel = if (hasSales) ProfitMarginEvaluator.classifyPercent(grossMarginPct) else ProfitMarginLevel.NO_COST
         val netMarginLevel = if (hasSales) ProfitMarginEvaluator.classifyPercent(netMarginPct) else ProfitMarginLevel.NO_COST
 
         return MonthlyDashboard(
-            totalSalesUsd = totalSalesUsd,
-            totalSalesBs = totalSalesBs,
-            totalCostUsd = totalCostUsd,
-            totalExpensesUsd = totalExpensesUsd,
-            totalRefundsUsd = totalRefundsUsd,
-            totalRefundsBs = totalRefundsBs,
+            totalSalesUsd = totalSalesUsdt,
+            totalSalesBs = totalSalesBsRef,
+            totalCostUsd = totalCostUsdt,
+            totalExpensesUsd = totalExpensesUsdt,
+            p2pAdjustmentUsd = p2pAdjustmentUsdt,
+            totalRefundsUsd = InvoiceReceiptHelper.round2(totalRefundsUsdt),
+            totalRefundsBs = InvoiceReceiptHelper.round2(totalRefundsBs),
             refundsCount = monthRefunds.size,
-            netProfitUsd = netProfitUsd,
+            netProfitUsd = netProfitUsdt,
             totalFiadoPendingUsd = fiadoPending,
             invoiceCount = monthInvoices.size,
             topSellers = topSellers,

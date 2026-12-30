@@ -193,6 +193,21 @@ interface CashDao {
 
     @Query("DELETE FROM cash_shifts")
     suspend fun deleteAllShifts()
+
+    @Query("SELECT * FROM p2p_exchanges ORDER BY timestamp DESC")
+    fun observeP2PExchanges(): Flow<List<P2PExchangeEntity>>
+
+    @Query("SELECT * FROM p2p_exchanges ORDER BY timestamp DESC")
+    suspend fun getP2PExchangesOnce(): List<P2PExchangeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertP2PExchange(exchange: P2PExchangeEntity): Long
+
+    @Delete
+    suspend fun deleteP2PExchange(exchange: P2PExchangeEntity)
+
+    @Query("DELETE FROM p2p_exchanges")
+    suspend fun deleteAllP2PExchanges()
 }
 
 @Dao

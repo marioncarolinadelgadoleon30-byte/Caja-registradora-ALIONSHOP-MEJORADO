@@ -19,8 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CurrencyExchange
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -51,12 +53,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.ExpenseCategories
 import com.example.data.ExpensePaymentMethods
+import com.example.data.InvoiceReceiptHelper
 import com.example.ui.theme.BorderSoft
 import com.example.ui.theme.BronzeTint
 import com.example.ui.theme.ChakraPetchFamily
 import com.example.ui.theme.ChampagneBronze
 import com.example.ui.theme.DeepGraphite
 import com.example.ui.theme.FredokaFamily
+import com.example.ui.theme.SageSuccess
+import com.example.ui.theme.SageTint
 import com.example.ui.theme.StoneGray
 import com.example.ui.theme.SurfaceCream
 import com.example.ui.theme.WarmIvory
@@ -67,8 +72,7 @@ import java.util.Calendar
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RegisterExpenseDialog(
-    activeRate: Double,
-    rateLabel: String,
+    usdtRate: Double,
     onDismiss: () -> Unit,
     onSave: (description: String, amount: Double, isUsd: Boolean, category: String, paymentMethod: String, timestamp: Long) -> Unit
 ) {
@@ -76,14 +80,19 @@ fun RegisterExpenseDialog(
     var category by remember { mutableStateOf(ExpenseCategories.ALL.first()) }
     var description by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
-    var isUsd by remember { mutableStateOf(true) }
-    var paymentMethod by remember { mutableStateOf(ExpensePaymentMethods.EFECTIVO_USD) }
+    // true = Divisas (Efectivo USD / Binance / Zelle), false = Bolívares (Banco / Pago Móvil / Efectivo Bs.)
+    var isUsd by remember { mutableStateOf(false) }
+    var paymentMethod by remember { mutableStateOf(ExpensePaymentMethods.PAGO_MOVIL) }
     var selectedDateMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    val safeRate = if (activeRate > 0.0) activeRate else 52.0
+    val safeUsdtRate = if (usdtRate > 0.0) usdtRate else 52.0
     val amountVal = amountText.replace(",", ".").toDoubleOrNull() ?: 0.0
-    val equivUsd = if (isUsd) amountVal else amountVal / safeRate
-    val equivBs = if (isUsd) amountVal * safeRate else amountVal
+    val realUsdt = if (isUsd) {
+        InvoiceReceiptHelper.round2(amountVal.coerceAtLeast(0.0))
+    } else {
+        InvoiceReceiptHelper.round2((amountVal / safeUsdtRate).coerceAtLeast(0.0))
+    }
+    val methodOptions = if (isUsd) ExpensePaymentMethods.DIVISAS else ExpensePaymentMethods.BOLIVARES
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -96,7 +105,7 @@ fun RegisterExpenseDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 20.dp)
-                .heightIn(max = 760.dp)
+                .heightIn(max = 780.dp)
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
                 Row(
@@ -104,7 +113,15 @@ fun RegisterExpenseDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Registrar Gasto", style = MaterialTheme.typography.headlineSmall, color = DeepGraphite)
+                    Column {
+                        Text("Registrar Gasto", style = MaterialTheme.typography.headlineSmall, color = DeepGraphite)
+                        Text(
+                            "Contabilidad interna en USDT (Tasa Binance ${Formatters.rate(safeUsdtRate)})",
+                            fontFamily = ChakraPetchFamily,
+                            fontSize = 10.sp,
+                            color = StoneGray
+                        )
+                    }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Outlined.Close, contentDescription = "Cerrar", tint = DeepGraphite)
                     }
@@ -155,105 +172,166 @@ fun RegisterExpenseDialog(
                         value = description,
                         onValueChange = { description = it },
                         label = { Text("Descripción / Concepto") },
-                        placeholder = { Text("Ej. Pago quincena vendedor, alquiler...") },
+                        placeholder = { Text("Ej. Pago quincena, bolsas, delivery...") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("expense_desc_input")
                     )
 
-                    // Monto y Moneda con conversión automática
+                    // Selector claro de moneda / origen del pago
                     Text(
-                        text = "MONTO Y MONEDA",
+                        text = "MONEDA Y ORIGEN DEL PAGO",
                         fontFamily = ChakraPetchFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 10.sp,
                         letterSpacing = 0.6.sp,
                         color = StoneGray
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = amountText,
-                            onValueChange = { amountText = it },
-                            label = { Text(if (isUsd) "Monto USD ($)" else "Monto Bs.") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("expense_amount_input")
-                        )
-                        FilterChip(
-                            selected = isUsd,
-                            onClick = {
-                                isUsd = true
-                                if (paymentMethod == ExpensePaymentMethods.EFECTIVO_BS ||
-                                    paymentMethod == ExpensePaymentMethods.PAGO_MOVIL ||
-                                    paymentMethod == ExpensePaymentMethods.TRANSFERENCIA
-                                ) {
-                                    paymentMethod = ExpensePaymentMethods.EFECTIVO_USD
-                                }
-                            },
-                            label = { Text("USD", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = DeepGraphite,
-                                selectedLabelColor = SurfaceCream,
-                                containerColor = SurfaceCream
-                            )
-                        )
-                        FilterChip(
-                            selected = !isUsd,
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            color = if (!isUsd) DeepGraphite else SurfaceCream,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, if (!isUsd) DeepGraphite else BorderSoft),
                             onClick = {
                                 isUsd = false
-                                if (paymentMethod == ExpensePaymentMethods.EFECTIVO_USD ||
-                                    paymentMethod == ExpensePaymentMethods.ZELLE_BINANCE
-                                ) {
-                                    paymentMethod = ExpensePaymentMethods.EFECTIVO_BS
+                                if (!ExpensePaymentMethods.isBsMethod(paymentMethod)) {
+                                    paymentMethod = ExpensePaymentMethods.PAGO_MOVIL
                                 }
                             },
-                            label = { Text("BS.", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = DeepGraphite,
-                                selectedLabelColor = SurfaceCream,
-                                containerColor = SurfaceCream
-                            )
-                        )
+                            modifier = Modifier.fillMaxWidth().testTag("expense_currency_bs")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.AccountBalance,
+                                    contentDescription = null,
+                                    tint = if (!isUsd) ChampagneBronze else StoneGray,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Bolívares (Banco / Pago Móvil / Efectivo Bs.)",
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        color = if (!isUsd) SurfaceCream else DeepGraphite
+                                    )
+                                    Text(
+                                        text = "Descuenta de Banco (Bs.) y resta USDT reales",
+                                        fontFamily = ChakraPetchFamily,
+                                        fontSize = 9.5.sp,
+                                        color = if (!isUsd) ChampagneBronze else StoneGray
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            color = if (isUsd) DeepGraphite else SurfaceCream,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, if (isUsd) DeepGraphite else BorderSoft),
+                            onClick = {
+                                isUsd = true
+                                if (ExpensePaymentMethods.isBsMethod(paymentMethod)) {
+                                    paymentMethod = ExpensePaymentMethods.ZELLE_BINANCE
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("expense_currency_usd")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.CurrencyExchange,
+                                    contentDescription = null,
+                                    tint = if (isUsd) ChampagneBronze else StoneGray,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Divisas (Efectivo USD / Binance / Zelle)",
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        color = if (isUsd) SurfaceCream else DeepGraphite
+                                    )
+                                    Text(
+                                        text = "Descuenta directo del saldo en Divisas / Binance",
+                                        fontFamily = ChakraPetchFamily,
+                                        fontSize = 9.5.sp,
+                                        color = if (isUsd) ChampagneBronze else StoneGray
+                                    )
+                                }
+                            }
+                        }
                     }
 
-                    // Equivalente automático según tasa del día
+                    // Monto en la moneda elegida
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = { amountText = it },
+                        label = { Text(if (isUsd) "Monto en USD / USDT ($)" else "Monto en Bolívares (Bs.)") },
+                        placeholder = { Text(if (isUsd) "Ej. 4.50" else "Ej. 565.00") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("expense_amount_input")
+                    )
+
+                    // Equivalente real en USDT (base Binance)
                     Surface(
-                        color = BronzeTint,
+                        color = if (isUsd) SageTint else BronzeTint,
                         shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (isUsd) SageSuccess.copy(alpha = 0.35f) else ChampagneBronze.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isUsd) "IMPACTO REAL EN USDT" else "EQUIV. REAL USDT (BINANCE)",
+                                    fontFamily = ChakraPetchFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = StoneGray
+                                )
+                                Text(
+                                    text = Formatters.usdt(realUsdt),
+                                    fontFamily = FredokaFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    color = DeepGraphite
+                                )
+                            }
                             Text(
-                                text = "EQUIV. ($rateLabel ${Formatters.rate(safeRate)})",
+                                text = if (isUsd) {
+                                    "Se restará ${Formatters.usdt(realUsdt)} de Divisas/Binance y de la ganancia neta."
+                                } else {
+                                    "Tasa USDT guardada: ${Formatters.rate(safeUsdtRate)} · Se descontará ${Formatters.bs(amountVal)} de Banco."
+                                },
                                 fontFamily = ChakraPetchFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp,
+                                fontSize = 9.5.sp,
                                 color = StoneGray
-                            )
-                            Text(
-                                text = if (isUsd) Formatters.bs(equivBs) else Formatters.usd(equivUsd),
-                                fontFamily = FredokaFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                                color = DeepGraphite
                             )
                         }
                     }
 
-                    // Método de salida
+                    // Método específico dentro de la moneda elegida
                     Text(
                         text = "MÉTODO DE SALIDA",
                         fontFamily = ChakraPetchFamily,
@@ -266,7 +344,7 @@ fun RegisterExpenseDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        ExpensePaymentMethods.ALL.forEach { method ->
+                        methodOptions.forEach { method ->
                             FilterChip(
                                 selected = paymentMethod == method,
                                 onClick = { paymentMethod = method },

@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.Switch
@@ -69,6 +73,8 @@ import com.example.data.CashExpenseEntity
 import com.example.data.CashShiftEntity
 import com.example.data.CustomerEntity
 import com.example.data.DeliveryZone
+import com.example.data.DivisaDiscountApplyMode
+import com.example.data.DivisaDiscountMethods
 import com.example.data.ImportDuplicateMode
 import com.example.data.ParsedImportRow
 import com.example.data.ParsedImportTable
@@ -110,6 +116,8 @@ fun MoreScreen(
     onOpenRateDialog: () -> Unit,
     onSyncLiveRates: () -> Unit,
     onSaveDeliveryZones: (List<DeliveryZone>) -> Unit,
+    onSaveDeliveryConfig: (Boolean, Double, Double) -> Unit = { _, _, _ -> },
+    onSaveDivisaDiscountConfig: (Boolean, Double, Boolean, DivisaDiscountApplyMode, DivisaDiscountMethods) -> Unit = { _, _, _, _, _ -> },
     onSaveCustomer: (String, String, String, Boolean) -> Unit,
     onToggleCustomerWholesale: (CustomerEntity, Boolean) -> Unit,
     onDeleteCustomer: (CustomerEntity) -> Unit,
@@ -118,7 +126,7 @@ fun MoreScreen(
     onCloseShift: (CashShiftEntity, Double, Double, String) -> Unit,
     onAddExpense: (String, Double, Boolean) -> Unit,
     onDeleteExpense: (CashExpenseEntity) -> Unit,
-    onSaveBusinessInfo: (String, String, String, String, String, String) -> Unit,
+    onSaveBusinessInfo: (String, String, String, String, String, String, String) -> Unit,
     onSaveFiadoHookMessage: (String) -> Unit = {},
     onPickLogo: (Uri, (String) -> Unit) -> Unit,
     onImportBackupJson: (String) -> Unit,
@@ -258,7 +266,19 @@ fun MoreScreen(
             }
         }
 
-        // 2b. Zonas de Delivery guardadas
+        // 2a. Descuento por pago en divisa (configurable)
+        DivisaDiscountConfigCard(
+            settings = settings,
+            onSave = onSaveDivisaDiscountConfig
+        )
+
+        // 2b. Configuración de Delivery Gratis & costo estándar
+        DeliveryConfigCard(
+            settings = settings,
+            onSave = onSaveDeliveryConfig
+        )
+
+        // 2c. Zonas de Delivery guardadas
         SectionCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -605,9 +625,338 @@ fun MoreScreen(
 }
 
 @Composable
+private fun DeliveryConfigCard(
+    settings: StoreSettings,
+    onSave: (Boolean, Double, Double) -> Unit
+) {
+    var freeEnabled by remember(settings.freeDeliveryEnabled) { mutableStateOf(settings.freeDeliveryEnabled) }
+    var minUsdText by remember(settings.freeDeliveryMinUsd) {
+        mutableStateOf(
+            if (settings.freeDeliveryMinUsd % 1.0 == 0.0) settings.freeDeliveryMinUsd.toInt().toString()
+            else settings.freeDeliveryMinUsd.toString()
+        )
+    }
+    var stdCostText by remember(settings.standardDeliveryCostUsd) {
+        mutableStateOf(
+            if (settings.standardDeliveryCostUsd > 0.0) {
+                if (settings.standardDeliveryCostUsd % 1.0 == 0.0) settings.standardDeliveryCostUsd.toInt().toString()
+                else settings.standardDeliveryCostUsd.toString()
+            } else ""
+        )
+    }
+
+    SectionCard(
+        borderColor = if (freeEnabled) ChampagneBronze else BorderSoft,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Outlined.LocalShipping,
+                        contentDescription = null,
+                        tint = ChampagneBronze,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        "CONFIGURACIÓN DE DELIVERY",
+                        fontFamily = ChakraPetchFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp,
+                        color = DeepGraphite
+                    )
+                }
+                Switch(
+                    checked = freeEnabled,
+                    onCheckedChange = { checked ->
+                        freeEnabled = checked
+                        val minVal = minUsdText.replace(",", ".").toDoubleOrNull() ?: settings.freeDeliveryMinUsd
+                        val stdVal = stdCostText.replace(",", ".").toDoubleOrNull() ?: settings.standardDeliveryCostUsd
+                        onSave(checked, minVal.coerceAtLeast(0.0), stdVal.coerceAtLeast(0.0))
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = SurfaceCream,
+                        checkedTrackColor = SageSuccess
+                    ),
+                    modifier = Modifier.testTag("more_free_delivery_switch")
+                )
+            }
+            Text(
+                text = if (freeEnabled) {
+                    "Delivery gratis por monto mínimo ACTIVO desde $${minUsdText.ifBlank { "100" }}."
+                } else {
+                    "Activa el interruptor para ofrecer delivery gratis al superar un monto mínimo en USD."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (freeEnabled) SageSuccess else StoneGray
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = minUsdText,
+                    onValueChange = { minUsdText = it },
+                    label = {
+                        Text(
+                            "Mínimo gratis ($ USD)",
+                            fontFamily = ChakraPetchFamily,
+                            fontSize = 11.sp
+                        )
+                    },
+                    placeholder = { Text("100") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("more_free_delivery_min_input")
+                )
+                OutlinedTextField(
+                    value = stdCostText,
+                    onValueChange = { stdCostText = it },
+                    label = {
+                        Text(
+                            "Costo estándar ($ USD)",
+                            fontFamily = ChakraPetchFamily,
+                            fontSize = 11.sp
+                        )
+                    },
+                    placeholder = { Text("3.00") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("more_standard_delivery_cost_input")
+                )
+            }
+            Button(
+                onClick = {
+                    val minVal = (minUsdText.replace(",", ".").toDoubleOrNull() ?: 100.0).coerceAtLeast(0.0)
+                    val stdVal = (stdCostText.replace(",", ".").toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+                    onSave(freeEnabled, minVal, stdVal)
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ChampagneBronze,
+                    contentColor = DeepGraphite
+                ),
+                modifier = Modifier.fillMaxWidth().testTag("more_save_delivery_config_button")
+            ) {
+                Text("GUARDAR CONFIGURACIÓN DE DELIVERY", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DivisaDiscountConfigCard(
+    settings: StoreSettings,
+    onSave: (Boolean, Double, Boolean, DivisaDiscountApplyMode, DivisaDiscountMethods) -> Unit
+) {
+    var enabled by remember(settings.divisaDiscountEnabled) { mutableStateOf(settings.divisaDiscountEnabled) }
+    var valueText by remember(settings.divisaDiscountValue) {
+        mutableStateOf(
+            if (settings.divisaDiscountValue > 0.0) {
+                if (settings.divisaDiscountValue % 1.0 == 0.0) settings.divisaDiscountValue.toInt().toString()
+                else settings.divisaDiscountValue.toString()
+            } else ""
+        )
+    }
+    var isPercent by remember(settings.divisaDiscountIsPercent) { mutableStateOf(settings.divisaDiscountIsPercent) }
+    var applyMode by remember(settings.divisaDiscountApplyMode) { mutableStateOf(settings.divisaDiscountApplyMode) }
+    var methods by remember(settings.divisaDiscountMethods) { mutableStateOf(settings.divisaDiscountMethods) }
+
+    SectionCard(
+        borderColor = if (enabled) SageSuccess.copy(alpha = 0.55f) else BorderSoft,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Outlined.LocalOffer,
+                        contentDescription = null,
+                        tint = if (enabled) SageSuccess else ChampagneBronze,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        "DESCUENTO PAGO EN DIVISA",
+                        fontFamily = ChakraPetchFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp,
+                        color = if (enabled) SageSuccess else DeepGraphite
+                    )
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { checked ->
+                        enabled = checked
+                        val parsed = valueText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                        onSave(checked, parsed.coerceAtLeast(0.0), isPercent, applyMode, methods)
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = SurfaceCream,
+                        checkedTrackColor = SageSuccess
+                    ),
+                    modifier = Modifier.testTag("more_divisa_discount_switch")
+                )
+            }
+
+            if (!enabled) {
+                Text(
+                    "Desactivado. Actívalo para editar el monto y elegir si se aplica automático o desde el botón en Ticket de Caja.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StoneGray
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = valueText,
+                        onValueChange = { valueText = it },
+                        label = {
+                            Text(
+                                if (isPercent) "Descuento (%)" else "Descuento ($ USD)",
+                                fontFamily = ChakraPetchFamily,
+                                fontSize = 11.5.sp
+                            )
+                        },
+                        placeholder = { Text(if (isPercent) "Ej: 10" else "Ej: 4.00") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("more_divisa_discount_amount_input")
+                    )
+                    FilterChip(
+                        selected = isPercent,
+                        onClick = { isPercent = true },
+                        label = { Text("%", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = DeepGraphite,
+                            selectedLabelColor = SurfaceCream
+                        ),
+                        modifier = Modifier.testTag("more_divisa_discount_pct_chip")
+                    )
+                    FilterChip(
+                        selected = !isPercent,
+                        onClick = { isPercent = false },
+                        label = { Text("$", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = DeepGraphite,
+                            selectedLabelColor = SurfaceCream
+                        ),
+                        modifier = Modifier.testTag("more_divisa_discount_usd_chip")
+                    )
+                }
+
+                Text(
+                    "Deja el monto en 0 para usar el descuento individual guardado en cada producto.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StoneGray
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "CUÁNDO APLICARLO",
+                        fontFamily = ChakraPetchFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp,
+                        color = StoneGray
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        DivisaDiscountApplyMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = applyMode == mode,
+                                onClick = { applyMode = mode },
+                                label = {
+                                    Text(
+                                        mode.label,
+                                        fontFamily = ChakraPetchFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = DeepGraphite,
+                                    selectedLabelColor = SurfaceCream
+                                ),
+                                modifier = Modifier.testTag("more_divisa_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "MÉTODOS VÁLIDOS",
+                        fontFamily = ChakraPetchFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp,
+                        color = StoneGray
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        DivisaDiscountMethods.entries.forEach { option ->
+                            FilterChip(
+                                selected = methods == option,
+                                onClick = { methods = option },
+                                label = {
+                                    Text(
+                                        option.label,
+                                        fontFamily = ChakraPetchFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = DeepGraphite,
+                                    selectedLabelColor = SurfaceCream
+                                ),
+                                modifier = Modifier.testTag("more_divisa_method_${option.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        val raw = valueText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                        val clamped = if (isPercent) raw.coerceIn(0.0, 99.0) else raw.coerceAtLeast(0.0)
+                        onSave(enabled, clamped, isPercent, applyMode, methods)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SageSuccess,
+                        contentColor = SurfaceCream
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("more_save_divisa_discount_button")
+                ) {
+                    Text("GUARDAR DESCUENTO DIVISA", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LiveInvoiceEditorCard(
     settings: StoreSettings,
-    onSave: (String, String, String, String, String, String) -> Unit,
+    onSave: (String, String, String, String, String, String, String) -> Unit,
     onSaveFiadoHook: (String) -> Unit,
     onPickLogo: (Uri, (String) -> Unit) -> Unit
 ) {
@@ -615,6 +964,7 @@ private fun LiveInvoiceEditorCard(
     var rif by remember(settings.rif) { mutableStateOf(settings.rif) }
     var address by remember(settings.address) { mutableStateOf(settings.address) }
     var phone by remember(settings.phone) { mutableStateOf(settings.phone) }
+    var email by remember(settings.email) { mutableStateOf(settings.email) }
     var thankYou by remember(settings.thankYouMessage) { mutableStateOf(settings.thankYouMessage) }
     var fiadoHook by remember(settings.fiadoHookMessage) { mutableStateOf(settings.fiadoHookMessage) }
     var logoUri by remember(settings.logoUri) { mutableStateOf(settings.logoUri) }
@@ -648,7 +998,12 @@ private fun LiveInvoiceEditorCard(
                         Text(name, fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = DeepGraphite, textAlign = TextAlign.Center)
                     }
                     Text(
-                        text = "RIF: ${rif.ifBlank { "J-00000000-0" }}  ·  ${phone.ifBlank { "+58 ..." }}\n${address.ifBlank { "Dirección" }}",
+                        text = buildString {
+                            append("RIF: ${rif.ifBlank { "J-00000000-0" }}")
+                            append("  ·  ${phone.ifBlank { "04142521828" }}")
+                            append("\n${email.ifBlank { StoreSettings.DEFAULT_EMAIL }}")
+                            append("\n${address.ifBlank { "Dirección" }}")
+                        },
                         fontFamily = ChakraPetchFamily,
                         fontSize = 9.sp,
                         color = StoneGray,
@@ -693,6 +1048,15 @@ private fun LiveInvoiceEditorCard(
                 OutlinedTextField(value = rif, onValueChange = { rif = it }, label = { Text("RIF") }, singleLine = true, modifier = Modifier.weight(1f))
                 OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("WhatsApp") }, singleLine = true, modifier = Modifier.weight(1f))
             }
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = { Text("Correo electrónico") },
+                placeholder = { Text(StoreSettings.DEFAULT_EMAIL) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("business_email_input")
+            )
             OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Dirección") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
                 value = thankYou,
@@ -711,7 +1075,8 @@ private fun LiveInvoiceEditorCard(
             Button(
                 onClick = {
                     val cleanName = name.trim().replace(Regex("\\s+STORE\\b", RegexOption.IGNORE_CASE), "").trim().ifBlank { "AlionShop" }
-                    onSave(cleanName, rif.trim(), address.trim(), phone.trim(), thankYou.trim(), logoUri)
+                    val cleanEmail = email.trim().ifBlank { StoreSettings.DEFAULT_EMAIL }
+                    onSave(cleanName, rif.trim(), address.trim(), phone.trim(), thankYou.trim(), logoUri, cleanEmail)
                     onSaveFiadoHook(fiadoHook.trim().ifBlank { StoreSettings.DEFAULT_FIADO_HOOK_MESSAGE })
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = ChampagneBronze, contentColor = DeepGraphite),

@@ -45,6 +45,7 @@ object Formatters {
     private val dateOnlyFormat = SimpleDateFormat("dd/MM/yyyy", Locale("es", "VE"))
 
     fun usd(amount: Double): String = "$${usdFormat.format(amount)}"
+    fun usdt(amount: Double): String = "${usdFormat.format(amount)} USDT"
     fun bs(amount: Double): String = "Bs. ${bsFormat.format(amount)}"
     fun rate(value: Double): String = "Bs. ${bsFormat.format(value)}"
     fun dateTime(millis: Long): String = dateTimeFormat.format(Date(millis))
@@ -121,9 +122,17 @@ object ShareUtils {
         val pendingUsd = fiadoPendingAmountUsd(invoice)
         val rp = InvoiceReceiptHelper.compute(invoice, settings.bcvRate, settings.binanceRate)
 
+        val displayEmail = settings.email.trim().ifBlank { StoreSettings.DEFAULT_EMAIL }
         appendLine("*$storeName*")
         if (settings.rif.isNotBlank()) {
             appendLine("RIF: ${settings.rif}")
+        }
+        val contactLine = listOfNotNull(
+            settings.phone.takeIf { it.isNotBlank() },
+            displayEmail.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+        if (contactLine.isNotBlank()) {
+            appendLine(contactLine)
         }
         appendLine("Estado: *${if (hasFiado && pendingUsd > 0.009) "SALDO PENDIENTE" else "PAGADO"}*")
         appendLine("Comprobante: *${inv.invoiceNumber}*")
@@ -132,40 +141,76 @@ object ShareUtils {
         if (inv.customerCedula.isNotBlank()) {
             appendLine("C.I.: ${inv.customerCedula}")
         }
-        appendLine("Tasa BCV: ${Formatters.rate(rp.bcvRate)}")
+        if (!rp.isBsOnlyPayment) {
+            appendLine("Tasa BCV: ${Formatters.rate(rp.bcvRate)}")
+        }
         appendLine("━━━━━━━━━━━━━━━━")
         appendLine("*Detalle de productos:*")
-        invoice.items.forEach { item ->
-            val lineTotal = (item.unitPriceUsd * item.quantity - item.itemDiscountUsd).coerceAtLeast(0.0)
+        rp.productItems.forEach { item ->
+            val lineTotalUsd = InvoiceReceiptHelper.round2((item.unitPriceUsd * item.quantity - item.itemDiscountUsd).coerceAtLeast(0.0))
             val colorSuffix = item.colorName?.takeIf { it.isNotBlank() && it != "Servicio" }?.let { " [$it]" } ?: ""
             val qtyLabel = Formatters.invoiceItemQtyLabel(item.productName, item.quantity)
-            val discountNote = if (item.itemDiscountUsd > 0.009) " (Desc: -${Formatters.usd(item.itemDiscountUsd)})" else ""
-            appendLine("• $qtyLabel ${item.productName}$colorSuffix — Subtotal: ${Formatters.usd(lineTotal)}$discountNote")
+            if (rp.isBsOnlyPayment) {
+                val unitBs = rp.itemUnitBs(Formatters.invoiceItemUnitPriceUsd(item.productName, item.unitPriceUsd))
+                val lineTotalBs = rp.itemLineBs(lineTotalUsd)
+                appendLine("• $qtyLabel ${item.productName}$colorSuffix — ${Formatters.bs(lineTotalBs)}")
+                appendLine("  ${Formatters.bs(unitBs)} c/u")
+            } else {
+                val discountNote = if (item.itemDiscountUsd > 0.009) {
+                    " (Desc: -${Formatters.usd(InvoiceReceiptHelper.round2(item.itemDiscountUsd))})"
+                } else ""
+                val unitDetail = Formatters.invoiceItemPriceDetail(item.productName, item.unitPriceUsd, item.quantity)
+                appendLine("• $qtyLabel ${item.productName}$colorSuffix — ${Formatters.usd(lineTotalUsd)}$discountNote")
+                appendLine("  $unitDetail")
+            }
         }
         appendLine("━━━━━━━━━━━━━━━━")
         if (inv.isWholesale) {
             appendLine("Venta Mayorista")
         }
         if (inv.wholesaleSavingsUsd > 0.009) {
-            appendLine("Ahorro al mayor: -${Formatters.usd(inv.wholesaleSavingsUsd)}")
+            val savedStr = if (rp.isBsOnlyPayment) {
+                Formatters.bs(InvoiceReceiptHelper.round2(inv.wholesaleSavingsUsd * rp.binanceRate))
+            } else {
+                Formatters.usd(InvoiceReceiptHelper.round2(inv.wholesaleSavingsUsd))
+            }
+            appendLine("Ahorro al mayor: -$savedStr")
         }
-        if (inv.discountUsd > 0.009) {
-            appendLine("Descuento: -${Formatters.usd(inv.discountUsd)}")
+        if (!rp.isBsOnlyPayment && inv.discountUsd > 0.009) {
+            appendLine("Descuento: -${Formatters.usd(InvoiceReceiptHelper.round2(inv.discountUsd))}")
         }
         if (inv.refundedUsd > 0.009) {
-            appendLine("Reembolsado: -${Formatters.usd(inv.refundedUsd)}")
+            val refStr = if (rp.isBsOnlyPayment) {
+                Formatters.bs(InvoiceReceiptHelper.round2(inv.refundedUsd * rp.binanceRate))
+            } else {
+                Formatters.usd(InvoiceReceiptHelper.round2(inv.refundedUsd))
+            }
+            appendLine("Reembolsado: -$refStr")
         }
-        if (rp.hasDivisaDiscount) {
-            appendLine("Precio de referencia: ${Formatters.usd(rp.referenceUsd)}")
-            appendLine("Descuento por pago en divisa: -${Formatters.usd(rp.divisaDiscountUsd)}")
+        if (rp.isBsOnlyPayment) {
+            appendLine("Subtotal: ${Formatters.bs(rp.productsSubtotalBs)}")
+            if (rp.hasDeliveryLine) {
+                appendLine("${rp.deliveryLabel}: ${Formatters.bs(rp.deliveryCostBs)}")
+            }
+            appendLine("*TOTAL BS:* ${Formatters.bs(rp.totalBsForBsPayment)}")
+        } else {
+            appendLine("Subtotal: ${Formatters.usd(rp.productsSubtotalUsd)}")
+            if (rp.hasDeliveryLine) {
+                appendLine("${rp.deliveryLabel}: ${Formatters.usd(rp.deliveryCostUsd)}")
+            }
+            if (rp.hasDivisaDiscount) {
+                appendLine("Precio de referencia: ${Formatters.usd(rp.referenceUsd)}")
+                appendLine("Descuento por pago en divisa: -${Formatters.usd(rp.divisaDiscountUsd)}")
+            }
+            appendLine("*TOTAL USD ($):* ${Formatters.usd(rp.finalTotalUsd)}")
+            appendLine("*TOTAL Bs. (BCV):* ${Formatters.bs(rp.totalBsAtBcv)}")
         }
-        appendLine("*TOTAL USD ($):* ${Formatters.usd(rp.finalTotalUsd)}")
-        appendLine("*TOTAL Bs. (BCV):* ${Formatters.bs(rp.totalBsAtBcv)}")
         appendLine()
         appendLine("*Método de pago:*")
         if (invoice.payments.isNotEmpty()) {
             invoice.payments.forEach { p ->
-                val orig = if (p.method.isUsd) Formatters.usd(p.amountOriginal) else Formatters.bs(p.amountOriginal)
+                val amtRounded = InvoiceReceiptHelper.round2(p.amountOriginal)
+                val orig = if (p.method.isUsd) Formatters.usd(amtRounded) else Formatters.bs(amtRounded)
                 val ref = if (p.reference.isNotBlank()) " (Ref: ${p.reference})" else ""
                 appendLine("- ${p.method.label}: $orig$ref")
             }
@@ -176,12 +221,15 @@ object ShareUtils {
         }
         if (hasFiado && pendingUsd > 0.009) {
             appendLine()
-            appendLine("*SALDO PENDIENTE:* ${Formatters.usd(pendingUsd)} (${Formatters.bs(pendingUsd * rp.bcvRate)})")
+            appendLine("*SALDO PENDIENTE:* ${Formatters.usd(InvoiceReceiptHelper.round2(pendingUsd))} (${Formatters.bs(InvoiceReceiptHelper.round2(pendingUsd * rp.bcvRate))})")
             appendLine()
             appendLine(settings.fiadoHookMessage.ifBlank { StoreSettings.DEFAULT_FIADO_HOOK_MESSAGE })
         } else {
             appendLine()
             appendLine(settings.thankYouMessage.ifBlank { "¡Gracias por tu compra en $storeName!" })
+        }
+        if (settings.freeDeliveryEnabled && settings.freeDeliveryMinUsd > 0.0) {
+            appendLine("Delivery gratis en compras desde $${settings.formatFreeDeliveryMin()}")
         }
     }
 
@@ -319,37 +367,49 @@ object ShareUtils {
     ): String = buildString {
         val storeName = cleanStoreName(settings.storeName)
         val shift = summary.shift
-        appendLine("*CUADRE DE CAJA — $storeName*")
+        val usdtRate = if (settings.binanceRate > 0.0) settings.binanceRate else settings.bcvRate
+        appendLine("*CUADRE DE CAJA (BASE BINANCE USDT) — $storeName*")
         if (shift != null) {
             appendLine("Apertura: ${Formatters.dateTime(shift.openedAt)}")
             if (shift.closedAt != null) {
                 appendLine("Cierre: ${Formatters.dateTime(shift.closedAt)}")
             }
-            appendLine("Fondo inicial: ${Formatters.usd(shift.openingUsd)} / ${Formatters.bs(shift.openingBs)}")
+            appendLine("Fondo inicial: ${Formatters.usdt(shift.openingUsd)} / ${Formatters.bs(shift.openingBs)}")
+        }
+        appendLine("Tasa USDT ref.: ${Formatters.rate(usdtRate)}")
+        appendLine("━━━━━━━━━━━━━━━━")
+        appendLine("*Ventas del turno (${summary.shiftSalesCount}):* ${Formatters.usd(summary.shiftTotalSalesUsd)} USDT")
+        appendLine("• Cobrado en Divisas: ${Formatters.usd(summary.collectedDivisasUsd)} USD")
+        appendLine("• Cobrado en Banco (Bs.): ${Formatters.bs(summary.collectedBs)} (${Formatters.usdt(summary.collectedBsUsdt)})")
+        appendLine()
+        appendLine("*Gastos / Salidas del turno:* -${Formatters.usdt(summary.expensesUsd)}")
+        if (summary.expensesFromBs > 0.009) {
+            appendLine("• Banco Bs.: -${Formatters.bs(summary.expensesFromBs)} (-${Formatters.usdt(summary.expensesFromBsUsdt)})")
+        }
+        if (summary.expensesFromDivisasUsdt > 0.009) {
+            appendLine("• Divisas / Binance: -${Formatters.usdt(summary.expensesFromDivisasUsdt)}")
+        }
+        if (summary.refundsCount > 0 || summary.refundsUsd > 0.009) {
+            appendLine("Reembolsos (${summary.refundsCount}): -${Formatters.usdt(summary.refundsUsd)}")
+        }
+        if (summary.p2pBsTransferred > 0.009) {
+            appendLine()
+            appendLine("*Pasado a Binance P2P:* -${Formatters.bs(summary.p2pBsTransferred)} → +${Formatters.usdt(summary.p2pUsdtReceived)}")
+            if (kotlin.math.abs(summary.p2pAdjustmentUsdt) > 0.004) {
+                val sign = if (summary.p2pAdjustmentUsdt > 0) "+" else ""
+                appendLine("• Ajuste cambiario P2P: $sign${Formatters.usdt(summary.p2pAdjustmentUsdt)}")
+            }
         }
         appendLine("━━━━━━━━━━━━━━━━")
-        appendLine("Ventas del turno: ${summary.shiftSalesCount}")
-        appendLine("*Total Ventas:* ${Formatters.usd(summary.shiftTotalSalesUsd)} / ${Formatters.bs(summary.shiftTotalSalesBs)}")
-        appendLine()
-        appendLine("*Cobrado por Método (USD):*")
-        summary.usdByMethod.forEach { (m, amt) ->
-            appendLine("• ${m.label}: ${Formatters.usd(amt)}")
-        }
-        appendLine("*Cobrado por Método (Bs.):*")
-        summary.bsByMethod.forEach { (m, amt) ->
-            appendLine("• ${m.label}: ${Formatters.bs(amt)}")
-        }
-        appendLine()
-        appendLine("Gastos/Salidas: ${Formatters.usd(summary.expensesUsd)} / ${Formatters.bs(summary.expensesBs)}")
-        if (summary.refundsCount > 0 || summary.refundsUsd > 0.009) {
-            appendLine("Reembolsos (${summary.refundsCount}): -${Formatters.usd(summary.refundsUsd)} / -${Formatters.bs(summary.refundsBs)}")
-        }
-        appendLine("Efectivo esperado: ${Formatters.usd(summary.expectedCashUsd)} / ${Formatters.bs(summary.expectedCashBs)}")
+        appendLine("*Saldo pendiente por cambiar (Banco Bs.):* ${Formatters.bs(summary.bankAvailableBs)} (= ${Formatters.usdt(summary.bankAvailableUsdt)})")
+        appendLine("Saldo en Divisas / Binance: ${Formatters.usd(summary.divisasAvailableUsdt)} USDT")
+        appendLine("*TOTAL REAL EN CAJA (USDT):* ${Formatters.usd(summary.totalRealCashUsdt)} USDT")
         if (actualUsd != null && actualBs != null) {
             val diffUsd = actualUsd - summary.expectedCashUsd
             val diffBs = actualBs - summary.expectedCashBs
+            appendLine()
             appendLine("Efectivo contado: ${Formatters.usd(actualUsd)} / ${Formatters.bs(actualBs)}")
-            appendLine("Diferencia: ${Formatters.usd(diffUsd)} / ${Formatters.bs(diffBs)}")
+            appendLine("Diferencia efectivo: ${Formatters.usd(diffUsd)} / ${Formatters.bs(diffBs)}")
         }
     }
 
@@ -684,14 +744,37 @@ object ShareUtils {
         val footerBoxPad = if (showPending) 22 else 8
         val footerLayout = staticLayout(footerMessage, footerPaint, contentWidth - footerBoxPad * 2, Layout.Alignment.ALIGN_CENTER)
 
-        val itemLayouts = invoice.items.map { item ->
+        val promoFooterText = if (settings.freeDeliveryEnabled && settings.freeDeliveryMinUsd > 0.0) {
+            "Delivery gratis en compras desde $${settings.formatFreeDeliveryMin()}"
+        } else null
+        val promoFooterPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_STONE
+            textSize = 18f
+        }
+        val promoFooterLayout = promoFooterText?.let {
+            staticLayout(it, promoFooterPaint, contentWidth - 16, Layout.Alignment.ALIGN_CENTER)
+        }
+
+        val displayEmail = settings.email.trim().ifBlank { StoreSettings.DEFAULT_EMAIL }
+        val itemLayouts = rp.productItems.map { item ->
             val colorTxt = item.colorName?.takeIf { it.isNotBlank() && it != "Servicio" }?.let { " [$it]" } ?: ""
             val qtyLabel = Formatters.invoiceItemQtyLabel(item.productName, item.quantity)
-            val lineTotal = (item.unitPriceUsd * item.quantity - item.itemDiscountUsd).coerceAtLeast(0.0)
-            val nameLayout = staticLayout("$qtyLabel ${item.productName}$colorTxt", itemNamePaint, contentWidth - 150)
-            val detail = Formatters.invoiceItemPriceDetail(item.productName, item.unitPriceUsd, item.quantity, rp.bcvRate)
-            val subLayout = staticLayout(detail, itemSubPaint, contentWidth - 150)
-            Triple(nameLayout, subLayout, Formatters.usd(lineTotal))
+            val lineTotalUsd = InvoiceReceiptHelper.round2((item.unitPriceUsd * item.quantity - item.itemDiscountUsd).coerceAtLeast(0.0))
+            val nameLayout = staticLayout("$qtyLabel ${item.productName}$colorTxt", itemNamePaint, contentWidth - 170)
+            val detail = if (rp.isBsOnlyPayment) {
+                val unitBs = rp.itemUnitBs(Formatters.invoiceItemUnitPriceUsd(item.productName, item.unitPriceUsd))
+                val setSuffix = if (Formatters.isIndividualSetPiece(item.productName)) " (${Formatters.qty(item.quantity)} set)" else ""
+                "${Formatters.bs(unitBs)} c/u$setSuffix"
+            } else {
+                Formatters.invoiceItemPriceDetail(item.productName, item.unitPriceUsd, item.quantity)
+            }
+            val subLayout = staticLayout(detail, itemSubPaint, contentWidth - 170)
+            val subtotalStr = if (rp.isBsOnlyPayment) {
+                Formatters.bs(rp.itemLineBs(lineTotalUsd))
+            } else {
+                Formatters.usd(lineTotalUsd)
+            }
+            Triple(nameLayout, subLayout, subtotalStr)
         }
 
         val infoLineText = buildString {
@@ -699,6 +782,10 @@ object ShareUtils {
             if (settings.phone.isNotBlank()) {
                 if (isNotEmpty()) append("  ·  ")
                 append(settings.phone)
+            }
+            if (displayEmail.isNotBlank()) {
+                if (isNotEmpty()) append("\n")
+                append(displayEmail)
             }
             if (settings.address.isNotBlank()) {
                 if (isNotEmpty()) append("\n")
@@ -712,11 +799,13 @@ object ShareUtils {
         calcH += 24f + 64f + (if (inv.customerCedula.isNotBlank()) 28f else 0f) + 26f
         calcH += 30f
         itemLayouts.forEach { (nl, sl, _) ->
-            calcH += nl.height + sl.height + 22f
+            calcH += nl.height + sl.height + 26f
         }
         calcH += 22f
         if (inv.wholesaleSavingsUsd > 0.009) calcH += 30f
-        if (inv.discountUsd > 0.009) calcH += 30f
+        if (!rp.isBsOnlyPayment && inv.discountUsd > 0.009) calcH += 30f
+        calcH += 30f // Subtotal
+        if (rp.hasDeliveryLine) calcH += 30f // Delivery
         if (rp.hasDivisaDiscount) calcH += 60f
         calcH += 44f + 38f + 24f // totals
         calcH += 26f + (invoice.payments.size.coerceAtLeast(1) * 34f) + 18f
@@ -726,7 +815,7 @@ object ShareUtils {
         if (inv.refundedUsd > 0.009) {
             calcH += 38f
         }
-        calcH += 28f + footerLayout.height + (if (showPending) 44f else 22f) + 24f + outerPad
+        calcH += 28f + footerLayout.height + (if (showPending) 44f else 22f) + (promoFooterLayout?.let { it.height + 16f } ?: 0f) + 24f + outerPad
 
         val height = calcH.toInt().coerceAtLeast(720)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -814,11 +903,13 @@ object ShareUtils {
         canvas.drawText(Formatters.dateTime(inv.timestamp), contentRight, y, Paint(metaTextPaint).apply { textAlign = Paint.Align.RIGHT })
         y += 32f
         canvas.drawText("Cliente: ${inv.customerName}", contentLeft, y, bodyPaint)
-        canvas.drawText("Tasa BCV: ${Formatters.rate(rp.bcvRate)}", contentRight, y, Paint(metaTextPaint).apply {
-            color = COLOR_BRONZE
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
-        })
+        if (!rp.isBsOnlyPayment) {
+            canvas.drawText("Tasa BCV: ${Formatters.rate(rp.bcvRate)}", contentRight, y, Paint(metaTextPaint).apply {
+                color = COLOR_BRONZE
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.RIGHT
+            })
+        }
         if (inv.customerCedula.isNotBlank()) {
             y += 26f
             canvas.drawText("C.I.: ${inv.customerCedula}", contentLeft, y, metaTextPaint)
@@ -844,50 +935,85 @@ object ShareUtils {
             canvas.translate(contentLeft, y)
             subLayout.draw(canvas)
             canvas.restore()
-            y += subLayout.height + 16f
+            y += subLayout.height + 20f
         }
 
         canvas.drawLine(contentLeft, y, contentRight, y, accentDivider)
         y += 34f
 
         if (inv.wholesaleSavingsUsd > 0.009) {
+            val savedStr = if (rp.isBsOnlyPayment) {
+                Formatters.bs(InvoiceReceiptHelper.round2(inv.wholesaleSavingsUsd * rp.binanceRate))
+            } else {
+                Formatters.usd(InvoiceReceiptHelper.round2(inv.wholesaleSavingsUsd))
+            }
             canvas.drawText("Ahorro al mayor:", contentLeft, y, metaTextPaint)
-            canvas.drawText("-${Formatters.usd(inv.wholesaleSavingsUsd)}", contentRight, y, Paint(rightPaint).apply { color = COLOR_SAGE })
+            canvas.drawText("-$savedStr", contentRight, y, Paint(rightPaint).apply { color = COLOR_SAGE })
             y += 28f
         }
-        if (inv.discountUsd > 0.009) {
+        if (!rp.isBsOnlyPayment && inv.discountUsd > 0.009) {
             canvas.drawText("Descuento:", contentLeft, y, metaTextPaint)
-            canvas.drawText("-${Formatters.usd(inv.discountUsd)}", contentRight, y, Paint(rightPaint).apply { color = COLOR_TERRACOTTA })
+            canvas.drawText("-${Formatters.usd(InvoiceReceiptHelper.round2(inv.discountUsd))}", contentRight, y, Paint(rightPaint).apply { color = COLOR_TERRACOTTA })
             y += 28f
         }
 
-        if (rp.hasDivisaDiscount) {
-            canvas.drawText("Precio de referencia:", contentLeft, y, metaTextPaint)
-            canvas.drawText(Formatters.usd(rp.referenceUsd), contentRight, y, Paint(rightPaint).apply { color = COLOR_STONE })
-            y += 28f
-            canvas.drawText("Descuento por pago en divisa:", contentLeft, y, Paint(metaTextPaint).apply { color = COLOR_SAGE })
-            canvas.drawText("-${Formatters.usd(rp.divisaDiscountUsd)}", contentRight, y, Paint(rightPaint).apply {
-                color = COLOR_SAGE
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        val subtotalStr = if (rp.isBsOnlyPayment) Formatters.bs(rp.productsSubtotalBs) else Formatters.usd(rp.productsSubtotalUsd)
+        canvas.drawText("Subtotal:", contentLeft, y, metaTextPaint)
+        canvas.drawText(subtotalStr, contentRight, y, rightPaint)
+        y += 28f
+
+        if (rp.hasDeliveryLine) {
+            val deliveryStr = if (rp.isBsOnlyPayment) Formatters.bs(rp.deliveryCostBs) else Formatters.usd(rp.deliveryCostUsd)
+            val dColor = if (rp.isFreeDelivery) COLOR_SAGE else COLOR_STONE
+            canvas.drawText("${rp.deliveryLabel}:", contentLeft, y, Paint(metaTextPaint).apply { color = dColor })
+            canvas.drawText(deliveryStr, contentRight, y, Paint(rightPaint).apply {
+                color = if (rp.isFreeDelivery) COLOR_SAGE else COLOR_GRAPHITE
+                typeface = Typeface.create(Typeface.DEFAULT, if (rp.isFreeDelivery) Typeface.BOLD else Typeface.NORMAL)
             })
             y += 28f
         }
 
-        // Totals
-        canvas.drawText("TOTAL USD", contentLeft, y, Paint(bodyBoldPaint).apply { textSize = 26f })
-        canvas.drawText(Formatters.usd(rp.finalTotalUsd), contentRight, y, Paint(rightBoldPaint).apply { textSize = 32f })
-        y += 36f
-        canvas.drawText("TOTAL BS. (BCV)", contentLeft, y, Paint(metaTextPaint).apply { textSize = 21f })
-        canvas.drawText(Formatters.bs(rp.totalBsAtBcv), contentRight, y, Paint(rightBoldPaint).apply {
-            textSize = 26f
-            color = COLOR_BRONZE
-        })
-        y += 24f
+        if (rp.isBsOnlyPayment) {
+            canvas.drawText("TOTAL BS", contentLeft, y, Paint(bodyBoldPaint).apply { textSize = 26f })
+            canvas.drawText(Formatters.bs(rp.totalBsForBsPayment), contentRight, y, Paint(rightBoldPaint).apply { textSize = 32f })
+            y += 32f
+            canvas.drawText("Total en dólares", contentLeft, y, metaTextPaint)
+            canvas.drawText(Formatters.usd(rp.totalUsdAtBcvForBsPayment), contentRight, y, Paint(rightPaint).apply { color = COLOR_STONE })
+            y += 24f
+        } else {
+            if (rp.hasDivisaDiscount) {
+                canvas.drawText("Precio de referencia:", contentLeft, y, metaTextPaint)
+                canvas.drawText(Formatters.usd(rp.referenceUsd), contentRight, y, Paint(rightPaint).apply { color = COLOR_STONE })
+                y += 28f
+                canvas.drawText("Descuento por pago en divisa:", contentLeft, y, Paint(metaTextPaint).apply { color = COLOR_SAGE })
+                canvas.drawText("-${Formatters.usd(rp.divisaDiscountUsd)}", contentRight, y, Paint(rightPaint).apply {
+                    color = COLOR_SAGE
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                })
+                y += 28f
+            }
+
+            // Totals
+            canvas.drawText("TOTAL USD", contentLeft, y, Paint(bodyBoldPaint).apply { textSize = 26f })
+            canvas.drawText(Formatters.usd(rp.finalTotalUsd), contentRight, y, Paint(rightBoldPaint).apply { textSize = 32f })
+            y += 36f
+            canvas.drawText("TOTAL BS. (BCV)", contentLeft, y, Paint(metaTextPaint).apply { textSize = 21f })
+            canvas.drawText(Formatters.bs(rp.totalBsAtBcv), contentRight, y, Paint(rightBoldPaint).apply {
+                textSize = 26f
+                color = COLOR_BRONZE
+            })
+            y += 24f
+        }
 
         if (inv.refundedUsd > 0.009) {
+            val refStr = if (rp.isBsOnlyPayment) {
+                Formatters.bs(InvoiceReceiptHelper.round2(inv.refundedUsd * rp.binanceRate))
+            } else {
+                Formatters.usd(InvoiceReceiptHelper.round2(inv.refundedUsd))
+            }
             y += 6f
             canvas.drawText("Reembolsado:", contentLeft, y + 18f, Paint(metaTextPaint).apply { color = COLOR_TERRACOTTA })
-            canvas.drawText("-${Formatters.usd(inv.refundedUsd)}", contentRight, y + 18f, Paint(rightBoldPaint).apply {
+            canvas.drawText("-$refStr", contentRight, y + 18f, Paint(rightBoldPaint).apply {
                 color = COLOR_TERRACOTTA
                 textSize = 22f
             })
@@ -902,7 +1028,8 @@ object ShareUtils {
         y += 28f
         if (invoice.payments.isNotEmpty()) {
             invoice.payments.forEach { p ->
-                val orig = if (p.method.isUsd) Formatters.usd(p.amountOriginal) else Formatters.bs(p.amountOriginal)
+                val amtRounded = InvoiceReceiptHelper.round2(p.amountOriginal)
+                val orig = if (p.method.isUsd) Formatters.usd(amtRounded) else Formatters.bs(amtRounded)
                 val ref = if (p.reference.isNotBlank()) " (Ref ${p.reference})" else ""
                 canvas.drawText("• ${p.method.label}$ref", contentLeft, y, bodyPaint)
                 canvas.drawText(orig, contentRight, y, rightPaint)
@@ -960,10 +1087,18 @@ object ShareUtils {
             canvas.translate(contentLeft + footerBoxPad, hookTop + 18f)
             footerLayout.draw(canvas)
             canvas.restore()
+            y = hookBottom + 10f
         } else {
             canvas.save()
             canvas.translate(contentLeft + footerBoxPad, y + 6f)
             footerLayout.draw(canvas)
+            canvas.restore()
+            y += footerLayout.height + 14f
+        }
+        promoFooterLayout?.let { promoLayout ->
+            canvas.save()
+            canvas.translate(contentLeft + 8f, y)
+            promoLayout.draw(canvas)
             canvas.restore()
         }
 
@@ -1197,24 +1332,40 @@ object ShareUtils {
         val showPending = hasFiado && pendingUsd > 0.009
         val rp = InvoiceReceiptHelper.compute(invoice, settings.bcvRate, settings.binanceRate)
 
+        val displayEmail = settings.email.trim().ifBlank { StoreSettings.DEFAULT_EMAIL }
         val pageWidth = if (isThermal) "78mm" else "190mm"
         val bg = if (isThermal) "#FFFFFF" else "#F5F2EB"
-        val rowsHtml = invoice.items.joinToString("") { item ->
+        val rowsHtml = rp.productItems.joinToString("") { item ->
             val c = item.colorName?.takeIf { it.isNotBlank() && it != "Servicio" }?.let { " <small>[$it]</small>" } ?: ""
-            val lineTotal = (item.unitPriceUsd * item.quantity - item.itemDiscountUsd).coerceAtLeast(0.0)
+            val lineTotalUsd = InvoiceReceiptHelper.round2((item.unitPriceUsd * item.quantity - item.itemDiscountUsd).coerceAtLeast(0.0))
             val qtyLabel = Formatters.invoiceItemQtyLabel(item.productName, item.quantity)
-            val detail = Formatters.invoiceItemPriceDetail(item.productName, item.unitPriceUsd, item.quantity)
+            val detail = if (rp.isBsOnlyPayment) {
+                val unitBs = rp.itemUnitBs(Formatters.invoiceItemUnitPriceUsd(item.productName, item.unitPriceUsd))
+                val setSuffix = if (Formatters.isIndividualSetPiece(item.productName)) " (${Formatters.qty(item.quantity)} set)" else ""
+                "${Formatters.bs(unitBs)} c/u$setSuffix"
+            } else {
+                Formatters.invoiceItemPriceDetail(item.productName, item.unitPriceUsd, item.quantity)
+            }
+            val rightSubtotal = if (rp.isBsOnlyPayment) {
+                Formatters.bs(rp.itemLineBs(lineTotalUsd))
+            } else {
+                Formatters.usd(lineTotalUsd)
+            }
             """
-            <tr>
-              <td>$qtyLabel ${escapeHtml(item.productName)}$c<br><small style="color:#6B6B70">$detail</small></td>
-              <td style="text-align:right;font-weight:bold;">${Formatters.usd(lineTotal)}</td>
-            </tr>
+            <div style="margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                <span style="font-size:12px;color:#18181B;">$qtyLabel ${escapeHtml(item.productName)}$c</span>
+                <span style="font-size:12px;font-weight:bold;color:#18181B;white-space:nowrap;">$rightSubtotal</span>
+              </div>
+              <div style="font-size:10px;color:#6B6B70;margin-top:2px;">$detail</div>
+            </div>
             """.trimIndent()
         }
         val payHtml = invoice.payments.joinToString("") { p ->
-            val orig = if (p.method.isUsd) Formatters.usd(p.amountOriginal) else Formatters.bs(p.amountOriginal)
+            val amtRounded = InvoiceReceiptHelper.round2(p.amountOriginal)
+            val orig = if (p.method.isUsd) Formatters.usd(amtRounded) else Formatters.bs(amtRounded)
             val ref = if (p.reference.isNotBlank()) " (${escapeHtml(p.reference)})" else ""
-            "<tr><td>${escapeHtml(p.method.label)}$ref</td><td style='text-align:right'>$orig</td></tr>"
+            "<tr><td>${escapeHtml(p.method.label)}$ref</td><td style='text-align:right;white-space:nowrap;'>$orig</td></tr>"
         }
         val statusBadgeHtml = if (showPending) {
             "<div style='text-align:center;margin:6px 0;'><span style='background:#F5E6E1;color:#9E5A47;border:1px solid #9E5A47;padding:3px 12px;border-radius:999px;font-size:10px;font-weight:bold;letter-spacing:1px;'>SALDO PENDIENTE</span></div>"
@@ -1222,22 +1373,49 @@ object ShareUtils {
             "<div style='text-align:center;margin:6px 0;'><span style='background:#E4EFE8;color:#3B6E52;border:1px solid #3B6E52;padding:3px 12px;border-radius:999px;font-size:10px;font-weight:bold;letter-spacing:1px;'>PAGADO</span></div>"
         }
         val fiadoHtml = if (showPending) {
-            "<p style='color:#9E5A47;background:#F5E6E1;padding:8px;border-radius:8px;text-align:center;font-weight:bold;margin:8px 0;'>SALDO PENDIENTE: ${Formatters.usd(pendingUsd)} (${Formatters.bs(pendingUsd * rp.bcvRate)})</p>"
+            "<p style='color:#9E5A47;background:#F5E6E1;padding:8px;border-radius:8px;text-align:center;font-weight:bold;margin:8px 0;'>SALDO PENDIENTE: ${Formatters.usd(InvoiceReceiptHelper.round2(pendingUsd))} (${Formatters.bs(InvoiceReceiptHelper.round2(pendingUsd * rp.bcvRate))})</p>"
         } else ""
-        val discHtml = buildString {
-            if (inv.discountUsd > 0.0) {
-                append("<tr><td>Descuento</td><td style='text-align:right'>-${Formatters.usd(inv.discountUsd)}</td></tr>")
+        val totalsHtml = if (rp.isBsOnlyPayment) {
+            buildString {
+                append("<tr><td style='color:#6B6B70'>Subtotal</td><td style='text-align:right;white-space:nowrap;'>${Formatters.bs(rp.productsSubtotalBs)}</td></tr>")
+                if (rp.hasDeliveryLine) {
+                    val dStyle = if (rp.isFreeDelivery) "color:#3B6E52;font-weight:bold;" else "color:#6B6B70;"
+                    append("<tr><td style='$dStyle'>${escapeHtml(rp.deliveryLabel)}</td><td style='text-align:right;white-space:nowrap;$dStyle'>${Formatters.bs(rp.deliveryCostBs)}</td></tr>")
+                }
+                append("<tr class='total'><td>TOTAL BS</td><td style='text-align:right;white-space:nowrap;'>${Formatters.bs(rp.totalBsForBsPayment)}</td></tr>")
+                append("<tr><td style='color:#6B6B70'>Total en dólares</td><td style='text-align:right;color:#6B6B70;white-space:nowrap;'>${Formatters.usd(rp.totalUsdAtBcvForBsPayment)}</td></tr>")
             }
-            if (rp.hasDivisaDiscount) {
-                append("<tr><td style='color:#6B6B70'>Precio de referencia</td><td style='text-align:right;color:#6B6B70'>${Formatters.usd(rp.referenceUsd)}</td></tr>")
-                append("<tr><td style='color:#3B6E52'>Descuento por pago en divisa</td><td style='text-align:right;color:#3B6E52;font-weight:bold'>-${Formatters.usd(rp.divisaDiscountUsd)}</td></tr>")
+        } else {
+            buildString {
+                if (inv.discountUsd > 0.009) {
+                    append("<tr><td>Descuento</td><td style='text-align:right;white-space:nowrap;'>-${Formatters.usd(InvoiceReceiptHelper.round2(inv.discountUsd))}</td></tr>")
+                }
+                append("<tr><td style='color:#6B6B70'>Subtotal</td><td style='text-align:right;white-space:nowrap;'>${Formatters.usd(rp.productsSubtotalUsd)}</td></tr>")
+                if (rp.hasDeliveryLine) {
+                    val dStyle = if (rp.isFreeDelivery) "color:#3B6E52;font-weight:bold;" else "color:#6B6B70;"
+                    append("<tr><td style='$dStyle'>${escapeHtml(rp.deliveryLabel)}</td><td style='text-align:right;white-space:nowrap;$dStyle'>${Formatters.usd(rp.deliveryCostUsd)}</td></tr>")
+                }
+                if (rp.hasDivisaDiscount) {
+                    append("<tr><td style='color:#6B6B70'>Precio de referencia</td><td style='text-align:right;color:#6B6B70;white-space:nowrap;'>${Formatters.usd(rp.referenceUsd)}</td></tr>")
+                    append("<tr><td style='color:#3B6E52'>Descuento por pago en divisa</td><td style='text-align:right;color:#3B6E52;font-weight:bold;white-space:nowrap;'>-${Formatters.usd(rp.divisaDiscountUsd)}</td></tr>")
+                }
+                append("<tr class='total'><td>TOTAL USD</td><td style='text-align:right;white-space:nowrap;'>${Formatters.usd(rp.finalTotalUsd)}</td></tr>")
+                append("<tr class='bs'><td>TOTAL Bs. (BCV)</td><td style='text-align:right;white-space:nowrap;'>${Formatters.bs(rp.totalBsAtBcv)}</td></tr>")
             }
+        }
+        val rateCellHtml = if (rp.isBsOnlyPayment) {
+            ""
+        } else {
+            "<td style=\"text-align:right;vertical-align:top;white-space:nowrap;\">Tasa BCV: ${Formatters.rate(rp.bcvRate)}</td>"
         }
         val footerText = if (showPending) {
             settings.fiadoHookMessage.ifBlank { StoreSettings.DEFAULT_FIADO_HOOK_MESSAGE }
         } else {
             settings.thankYouMessage.ifBlank { "¡Gracias por tu compra en $storeName!" }
         }
+        val promoFooterHtml = if (settings.freeDeliveryEnabled && settings.freeDeliveryMinUsd > 0.0) {
+            "<div style='text-align:center;font-size:10px;color:#6B6B70;margin-top:4px;'>Delivery gratis en compras desde $${settings.formatFreeDeliveryMin()}</div>"
+        } else ""
 
         val headerBrandHtml = if (storeName.equals("AlionShop", ignoreCase = true)) {
             """
@@ -1276,21 +1454,19 @@ object ShareUtils {
             <div class="meta">
               RIF: ${escapeHtml(settings.rif)}<br>
               ${escapeHtml(settings.address)}<br>
-              ${escapeHtml(settings.phone)}
+              ${escapeHtml(settings.phone)} · ${escapeHtml(displayEmail)}
             </div>
             $statusBadgeHtml
             <hr>
             <table>
-              <tr><td><b>Comprobante:</b> ${escapeHtml(inv.invoiceNumber)}</td><td style="text-align:right">${Formatters.dateTime(inv.timestamp)}</td></tr>
-              <tr><td><b>Cliente:</b> ${escapeHtml(inv.customerName)}${if (inv.customerCedula.isNotBlank()) "<br><b>C.I.:</b> ${escapeHtml(inv.customerCedula)}" else ""}</td><td style="text-align:right;vertical-align:top">Tasa BCV: ${Formatters.rate(rp.bcvRate)}</td></tr>
+              <tr><td><b>Comprobante:</b> ${escapeHtml(inv.invoiceNumber)}</td><td style="text-align:right;white-space:nowrap;">${Formatters.dateTime(inv.timestamp)}</td></tr>
+              <tr><td><b>Cliente:</b> ${escapeHtml(inv.customerName)}${if (inv.customerCedula.isNotBlank()) "<br><b>C.I.:</b> ${escapeHtml(inv.customerCedula)}" else ""}</td>$rateCellHtml</tr>
             </table>
             <hr>
-            <table>$rowsHtml</table>
+            <div>$rowsHtml</div>
             <hr>
             <table>
-              $discHtml
-              <tr class="total"><td>TOTAL USD</td><td style="text-align:right">${Formatters.usd(rp.finalTotalUsd)}</td></tr>
-              <tr class="bs"><td>TOTAL Bs. (BCV)</td><td style="text-align:right">${Formatters.bs(rp.totalBsAtBcv)}</td></tr>
+              $totalsHtml
             </table>
             <hr>
             <div style="font-size:11px;font-weight:bold;margin-bottom:4px;">PAGOS</div>
@@ -1298,6 +1474,7 @@ object ShareUtils {
             $fiadoHtml
             <hr>
             <div class="footer">${escapeHtml(footerText)}</div>
+            $promoFooterHtml
           </div>
         </body>
         </html>

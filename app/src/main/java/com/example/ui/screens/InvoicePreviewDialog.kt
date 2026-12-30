@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -195,8 +196,9 @@ fun InvoicePreviewDialog(
                                     textAlign = TextAlign.Center
                                 )
                             }
+                            val displayEmail = settings.email.trim().ifBlank { StoreSettings.DEFAULT_EMAIL }
                             Text(
-                                text = "RIF: ${settings.rif}\n${settings.address}\n${settings.phone}",
+                                text = "RIF: ${settings.rif}\n${settings.address}\n${settings.phone}  ·  $displayEmail",
                                 fontFamily = ChakraPetchFamily,
                                 fontSize = 10.sp,
                                 color = StoneGray,
@@ -257,59 +259,80 @@ fun InvoicePreviewDialog(
                                         )
                                     }
                                 }
-                                Text(
-                                    text = "Tasa BCV: ${Formatters.rate(receiptPricing.bcvRate)}",
-                                    fontFamily = ChakraPetchFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.5.sp,
-                                    color = ChampagneBronze
-                                )
+                                if (!receiptPricing.isBsOnlyPayment) {
+                                    Text(
+                                        text = "Tasa BCV: ${Formatters.rate(receiptPricing.bcvRate)}",
+                                        fontFamily = ChakraPetchFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                        color = ChampagneBronze
+                                    )
+                                }
                             }
 
                             HorizontalDivider(color = BorderSoft, thickness = 1.dp)
 
-                            // Line Items
-                            invoiceWithItems.items.forEach { item ->
-                                val lineTotal = (item.unitPriceUsd * item.quantity - item.itemDiscountUsd).coerceAtLeast(0.0)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        val colorSuffix = item.colorName?.takeIf { it.isNotBlank() && it != "Servicio" }?.let { " [$it]" } ?: ""
-                                        val qtyLabel = Formatters.invoiceItemQtyLabel(item.productName, item.quantity)
-                                        Text(
-                                            text = "$qtyLabel ${item.productName}$colorSuffix",
-                                            fontFamily = FredokaFamily,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 13.sp,
-                                            color = DeepGraphite
-                                        )
-                                        val detail = buildString {
+                            // Line Items (products only, cleanly spaced)
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                receiptPricing.productItems.forEach { item ->
+                                    val lineTotalUsd = InvoiceReceiptHelper.round2(
+                                        (item.unitPriceUsd * item.quantity - item.itemDiscountUsd).coerceAtLeast(0.0)
+                                    )
+                                    val itemUnitBs = receiptPricing.itemUnitBs(
+                                        Formatters.invoiceItemUnitPriceUsd(item.productName, item.unitPriceUsd)
+                                    )
+                                    val lineTotalBs = receiptPricing.itemLineBs(lineTotalUsd)
+                                    val colorSuffix = item.colorName?.takeIf { it.isNotBlank() && it != "Servicio" }?.let { " [$it]" } ?: ""
+                                    val qtyLabel = Formatters.invoiceItemQtyLabel(item.productName, item.quantity)
+                                    val detail = if (receiptPricing.isBsOnlyPayment) {
+                                        val setSuffix = if (Formatters.isIndividualSetPiece(item.productName)) " (${Formatters.qty(item.quantity)} set)" else ""
+                                        val itemDiscBs = InvoiceReceiptHelper.round2(item.itemDiscountUsd * receiptPricing.binanceRate)
+                                        buildString {
+                                            append("${Formatters.bs(itemUnitBs)} c/u$setSuffix")
+                                            if (itemDiscBs > 0.009) append(" · Desc -${Formatters.bs(itemDiscBs)}")
+                                        }
+                                    } else {
+                                        buildString {
                                             append(Formatters.invoiceItemPriceDetail(item.productName, item.unitPriceUsd, item.quantity))
-                                            if (item.itemDiscountUsd > 0) append(" · Desc -${Formatters.usd(item.itemDiscountUsd)}")
+                                            if (item.itemDiscountUsd > 0.009) {
+                                                append(" · Desc -${Formatters.usd(InvoiceReceiptHelper.round2(item.itemDiscountUsd))}")
+                                            }
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            Text(
+                                                text = "$qtyLabel ${item.productName}$colorSuffix",
+                                                fontFamily = FredokaFamily,
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 13.sp,
+                                                color = DeepGraphite,
+                                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                            )
+                                            Text(
+                                                text = if (receiptPricing.isBsOnlyPayment) Formatters.bs(lineTotalBs) else Formatters.usd(lineTotalUsd),
+                                                fontFamily = FredokaFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                color = DeepGraphite,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                         Text(
                                             text = detail,
                                             fontFamily = ChakraPetchFamily,
                                             fontSize = 10.sp,
-                                            color = StoneGray
-                                        )
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = Formatters.usd(lineTotal),
-                                            fontFamily = FredokaFamily,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp,
-                                            color = DeepGraphite
-                                        )
-                                        Text(
-                                            text = Formatters.bs(lineTotal * receiptPricing.bcvRate),
-                                            fontFamily = FredokaFamily,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 11.sp,
                                             color = StoneGray
                                         )
                                     }
@@ -337,8 +360,13 @@ fun InvoicePreviewDialog(
                                             color = DeepGraphite
                                         )
                                         if (inv.wholesaleSavingsUsd > 0.009) {
+                                            val savedStr = if (receiptPricing.isBsOnlyPayment) {
+                                                Formatters.bs(InvoiceReceiptHelper.round2(inv.wholesaleSavingsUsd * receiptPricing.binanceRate))
+                                            } else {
+                                                Formatters.usd(InvoiceReceiptHelper.round2(inv.wholesaleSavingsUsd))
+                                            }
                                             Text(
-                                                "Ahorro -${Formatters.usd(inv.wholesaleSavingsUsd)}",
+                                                "Ahorro -$savedStr",
                                                 fontFamily = FredokaFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp,
@@ -349,31 +377,97 @@ fun InvoicePreviewDialog(
                                 }
                             }
 
-                            if (inv.discountUsd > 0.0) {
+                            if (!receiptPricing.isBsOnlyPayment && inv.discountUsd > 0.009) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text("Descuento", style = MaterialTheme.typography.bodyMedium, color = StoneGray)
-                                    Text("-${Formatters.usd(inv.discountUsd)}", fontFamily = FredokaFamily, color = WarmTerracotta)
+                                    Text(
+                                        "-${Formatters.usd(InvoiceReceiptHelper.round2(inv.discountUsd))}",
+                                        fontFamily = FredokaFamily,
+                                        color = WarmTerracotta
+                                    )
                                 }
                             }
 
-                            if (receiptPricing.hasDivisaDiscount) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Subtotal", style = MaterialTheme.typography.bodyMedium, color = StoneGray)
+                                Text(
+                                    text = if (receiptPricing.isBsOnlyPayment) {
+                                        Formatters.bs(receiptPricing.productsSubtotalBs)
+                                    } else {
+                                        Formatters.usd(receiptPricing.productsSubtotalUsd)
+                                    },
+                                    fontFamily = FredokaFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    color = DeepGraphite,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+
+                            if (receiptPricing.hasDeliveryLine) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("Precio de referencia", style = MaterialTheme.typography.bodyMedium, color = StoneGray)
-                                    Text(Formatters.usd(receiptPricing.referenceUsd), fontFamily = FredokaFamily, color = StoneGray)
-                                }
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("Descuento por pago en divisa", style = MaterialTheme.typography.bodyMedium, color = SageSuccess)
-                                    Text("-${Formatters.usd(receiptPricing.divisaDiscountUsd)}", fontFamily = FredokaFamily, fontWeight = FontWeight.SemiBold, color = SageSuccess)
+                                    Text(
+                                        text = receiptPricing.deliveryLabel,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (receiptPricing.isFreeDelivery) SageSuccess else StoneGray
+                                    )
+                                    Text(
+                                        text = if (receiptPricing.isBsOnlyPayment) {
+                                            Formatters.bs(receiptPricing.deliveryCostBs)
+                                        } else {
+                                            Formatters.usd(receiptPricing.deliveryCostUsd)
+                                        },
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = if (receiptPricing.isFreeDelivery) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (receiptPricing.isFreeDelivery) SageSuccess else DeepGraphite,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
 
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-                                Text("TOTAL USD", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = DeepGraphite)
-                                Text(Formatters.usd(receiptPricing.finalTotalUsd), fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 23.sp, color = DeepGraphite)
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-                                Text("TOTAL BS. (BCV)", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, color = StoneGray)
-                                Text(Formatters.bs(receiptPricing.totalBsAtBcv), fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ChampagneBronze)
+                            if (receiptPricing.isBsOnlyPayment) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                                    Text("TOTAL BS", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = DeepGraphite)
+                                    Text(
+                                        Formatters.bs(receiptPricing.totalBsForBsPayment),
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 23.sp,
+                                        color = DeepGraphite
+                                    )
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                                    Text("Total en dólares", style = MaterialTheme.typography.bodyMedium, color = StoneGray)
+                                    Text(
+                                        Formatters.usd(receiptPricing.totalUsdAtBcvForBsPayment),
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        color = StoneGray,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            } else {
+                                if (receiptPricing.hasDivisaDiscount) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Precio de referencia", style = MaterialTheme.typography.bodyMedium, color = StoneGray)
+                                        Text(Formatters.usd(receiptPricing.referenceUsd), fontFamily = FredokaFamily, color = StoneGray)
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Descuento por pago en divisa", style = MaterialTheme.typography.bodyMedium, color = SageSuccess)
+                                        Text("-${Formatters.usd(receiptPricing.divisaDiscountUsd)}", fontFamily = FredokaFamily, fontWeight = FontWeight.SemiBold, color = SageSuccess)
+                                    }
+                                }
+
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                                    Text("TOTAL USD", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = DeepGraphite)
+                                    Text(Formatters.usd(receiptPricing.finalTotalUsd), fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 23.sp, color = DeepGraphite)
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                                    Text("TOTAL BS. (BCV)", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, color = StoneGray)
+                                    Text(Formatters.bs(receiptPricing.totalBsAtBcv), fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ChampagneBronze)
+                                }
                             }
 
                             HorizontalDivider(color = BorderSoft, thickness = 1.dp)
@@ -382,16 +476,26 @@ fun InvoicePreviewDialog(
                             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text("DESGLOSE DE PAGOS", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = StoneGray)
                                 invoiceWithItems.payments.forEach { p ->
-                                    val orig = if (p.method.isUsd) Formatters.usd(p.amountOriginal) else Formatters.bs(p.amountOriginal)
+                                    val amtRounded = InvoiceReceiptHelper.round2(p.amountOriginal)
+                                    val orig = if (p.method.isUsd) Formatters.usd(amtRounded) else Formatters.bs(amtRounded)
                                     val ref = if (p.reference.isNotBlank()) " · Ref ${p.reference}" else ""
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text("${p.method.label}$ref", fontFamily = FredokaFamily, fontSize = 12.sp, color = DeepGraphite)
                                         Text(orig, fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = DeepGraphite)
                                     }
                                 }
-                                if (inv.changeUsd > 0.009 || inv.changeBs > 0.009) {
+                                if (receiptPricing.isBsOnlyPayment) {
+                                    if (inv.changeBs > 0.009) {
+                                        Text(
+                                            text = "Vuelto entregado: ${Formatters.bs(InvoiceReceiptHelper.round2(inv.changeBs))}",
+                                            fontFamily = ChakraPetchFamily,
+                                            fontSize = 10.sp,
+                                            color = SageSuccess
+                                        )
+                                    }
+                                } else if (inv.changeUsd > 0.009 || inv.changeBs > 0.009) {
                                     Text(
-                                        text = "Vuelto entregado: ${Formatters.usd(inv.changeUsd)} (${Formatters.bs(inv.changeBs)})",
+                                        text = "Vuelto entregado: ${Formatters.usd(InvoiceReceiptHelper.round2(inv.changeUsd))} (${Formatters.bs(InvoiceReceiptHelper.round2(inv.changeBs))})",
                                         fontFamily = ChakraPetchFamily,
                                         fontSize = 10.sp,
                                         color = SageSuccess
@@ -504,41 +608,78 @@ fun InvoicePreviewDialog(
                                     textAlign = TextAlign.Center
                                 )
                             }
+                            if (settings.freeDeliveryEnabled && settings.freeDeliveryMinUsd > 0.0) {
+                                Text(
+                                    text = "Delivery gratis en compras desde $${settings.formatFreeDeliveryMin()}",
+                                    fontFamily = ChakraPetchFamily,
+                                    fontSize = 10.sp,
+                                    color = StoneGray.copy(alpha = 0.85f),
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                                )
+                            }
                         }
                     }
                 }
 
-                // Action Buttons: Print, PNG, PDF, WhatsApp
+                // Action Buttons: Print, PNG, PDF
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
                         onClick = { ShareUtils.printInvoiceHtml(context, invoiceWithItems, settings, isThermal) },
-                        modifier = Modifier.weight(1f).testTag("print_invoice_button"),
+                        modifier = Modifier.weight(1.22f).testTag("print_invoice_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         border = BorderStroke(1.dp, DeepGraphite)
                     ) {
-                        Icon(Icons.Outlined.Print, contentDescription = null, tint = DeepGraphite, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("IMPRIMIR", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = DeepGraphite)
+                        Icon(Icons.Outlined.Print, contentDescription = null, tint = DeepGraphite, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "IMPRIMIR",
+                            fontFamily = ChakraPetchFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = DeepGraphite,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     OutlinedButton(
                         onClick = { ShareUtils.exportInvoiceAsPngAndShare(context, invoiceWithItems, settings, isThermal) },
-                        modifier = Modifier.weight(1f).testTag("download_png_button"),
+                        modifier = Modifier.weight(1.08f).testTag("download_png_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         border = BorderStroke(1.dp, ChampagneBronze)
                     ) {
-                        Icon(Icons.Outlined.Image, contentDescription = null, tint = ChampagneBronze, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("IMAGEN", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = DeepGraphite)
+                        Icon(Icons.Outlined.Image, contentDescription = null, tint = ChampagneBronze, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "IMAGEN",
+                            fontFamily = ChakraPetchFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = DeepGraphite,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     OutlinedButton(
                         onClick = { ShareUtils.exportInvoiceAsPdfAndShare(context, invoiceWithItems, settings, isThermal) },
-                        modifier = Modifier.weight(1f).testTag("download_pdf_button"),
+                        modifier = Modifier.weight(0.85f).testTag("download_pdf_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         border = BorderStroke(1.dp, ChampagneBronze)
                     ) {
-                        Icon(Icons.Outlined.Download, contentDescription = null, tint = ChampagneBronze, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("PDF", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = DeepGraphite)
+                        Icon(Icons.Outlined.Download, contentDescription = null, tint = ChampagneBronze, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "PDF",
+                            fontFamily = ChakraPetchFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = DeepGraphite,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
 

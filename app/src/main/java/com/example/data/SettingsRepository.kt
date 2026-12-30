@@ -21,6 +21,7 @@ class SettingsRepository(private val context: Context) {
         val RIF = stringPreferencesKey("rif")
         val ADDRESS = stringPreferencesKey("address")
         val PHONE = stringPreferencesKey("phone")
+        val EMAIL = stringPreferencesKey("email")
         val THANK_YOU = stringPreferencesKey("thank_you")
         val FIADO_HOOK = stringPreferencesKey("fiado_hook")
         val LOGO_URI = stringPreferencesKey("logo_uri")
@@ -35,6 +36,14 @@ class SettingsRepository(private val context: Context) {
         val DELIVERY_ZONES = stringPreferencesKey("delivery_zones")
         val BCV_SOURCE = stringPreferencesKey("bcv_source")
         val BINANCE_SOURCE = stringPreferencesKey("binance_source")
+        val DIVISA_DISCOUNT_ENABLED = booleanPreferencesKey("divisa_discount_enabled")
+        val DIVISA_DISCOUNT_VALUE = doublePreferencesKey("divisa_discount_value")
+        val DIVISA_DISCOUNT_IS_PERCENT = booleanPreferencesKey("divisa_discount_is_percent")
+        val DIVISA_DISCOUNT_APPLY_MODE = stringPreferencesKey("divisa_discount_apply_mode")
+        val DIVISA_DISCOUNT_METHODS = stringPreferencesKey("divisa_discount_methods")
+        val FREE_DELIVERY_ENABLED = booleanPreferencesKey("free_delivery_enabled")
+        val FREE_DELIVERY_MIN_USD = doublePreferencesKey("free_delivery_min_usd")
+        val STANDARD_DELIVERY_COST_USD = doublePreferencesKey("standard_delivery_cost_usd")
     }
 
     val settingsFlow: Flow<StoreSettings> = context.dataStore.data.map { prefs ->
@@ -50,6 +59,7 @@ class SettingsRepository(private val context: Context) {
             rif = prefs[Keys.RIF] ?: "J-00000000-0",
             address = prefs[Keys.ADDRESS] ?: "Maracaibo, Edo. Zulia, Venezuela",
             phone = prefs[Keys.PHONE]?.trim()?.takeIf { it.isNotBlank() && it != "+58 414 000 0000" } ?: "04142521828",
+            email = prefs[Keys.EMAIL]?.trim()?.takeIf { it.isNotBlank() } ?: StoreSettings.DEFAULT_EMAIL,
             thankYouMessage = prefs[Keys.THANK_YOU]
                 ?: "¡Gracias por tu compra! Síguenos en @AlionShop y obtén 10% en tu próximo grabado láser.",
             fiadoHookMessage = prefs[Keys.FIADO_HOOK]?.takeIf { it.isNotBlank() }
@@ -64,7 +74,19 @@ class SettingsRepository(private val context: Context) {
             demoDataSeeded = prefs[Keys.DEMO_SEEDED] ?: false,
             nextInvoiceSeq = prefs[Keys.NEXT_INVOICE_SEQ] ?: 1,
             customCategories = parseCategories(prefs[Keys.CUSTOM_CATEGORIES]),
-            deliveryZones = DeliveryZone.listFromJson(prefs[Keys.DELIVERY_ZONES])
+            deliveryZones = DeliveryZone.listFromJson(prefs[Keys.DELIVERY_ZONES]),
+            freeDeliveryEnabled = prefs[Keys.FREE_DELIVERY_ENABLED] ?: false,
+            freeDeliveryMinUsd = prefs[Keys.FREE_DELIVERY_MIN_USD] ?: 100.0,
+            standardDeliveryCostUsd = prefs[Keys.STANDARD_DELIVERY_COST_USD] ?: 0.0,
+            divisaDiscountEnabled = prefs[Keys.DIVISA_DISCOUNT_ENABLED] ?: false,
+            divisaDiscountValue = prefs[Keys.DIVISA_DISCOUNT_VALUE] ?: 0.0,
+            divisaDiscountIsPercent = prefs[Keys.DIVISA_DISCOUNT_IS_PERCENT] ?: true,
+            divisaDiscountApplyMode = runCatching {
+                DivisaDiscountApplyMode.valueOf(prefs[Keys.DIVISA_DISCOUNT_APPLY_MODE] ?: DivisaDiscountApplyMode.MANUAL.name)
+            }.getOrDefault(DivisaDiscountApplyMode.MANUAL),
+            divisaDiscountMethods = runCatching {
+                DivisaDiscountMethods.valueOf(prefs[Keys.DIVISA_DISCOUNT_METHODS] ?: DivisaDiscountMethods.BOTH.name)
+            }.getOrDefault(DivisaDiscountMethods.BOTH)
         )
     }
 
@@ -96,13 +118,17 @@ class SettingsRepository(private val context: Context) {
         phone: String,
         thankYouMessage: String,
         logoUri: String,
-        fiadoHookMessage: String? = null
+        fiadoHookMessage: String? = null,
+        email: String? = null
     ) {
         context.dataStore.edit { prefs ->
             prefs[Keys.STORE_NAME] = storeName
             prefs[Keys.RIF] = rif
             prefs[Keys.ADDRESS] = address
             prefs[Keys.PHONE] = phone
+            if (email != null) {
+                prefs[Keys.EMAIL] = email.trim().ifBlank { StoreSettings.DEFAULT_EMAIL }
+            }
             prefs[Keys.THANK_YOU] = thankYouMessage
             if (fiadoHookMessage != null) {
                 prefs[Keys.FIADO_HOOK] = fiadoHookMessage
@@ -181,12 +207,41 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateDeliveryConfig(
+        freeDeliveryEnabled: Boolean,
+        freeDeliveryMinUsd: Double,
+        standardDeliveryCostUsd: Double
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.FREE_DELIVERY_ENABLED] = freeDeliveryEnabled
+            prefs[Keys.FREE_DELIVERY_MIN_USD] = freeDeliveryMinUsd.coerceAtLeast(0.0)
+            prefs[Keys.STANDARD_DELIVERY_COST_USD] = standardDeliveryCostUsd.coerceAtLeast(0.0)
+        }
+    }
+
+    suspend fun updateDivisaDiscountConfig(
+        enabled: Boolean,
+        value: Double,
+        isPercent: Boolean,
+        applyMode: DivisaDiscountApplyMode,
+        methods: DivisaDiscountMethods
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DIVISA_DISCOUNT_ENABLED] = enabled
+            prefs[Keys.DIVISA_DISCOUNT_VALUE] = value.coerceAtLeast(0.0)
+            prefs[Keys.DIVISA_DISCOUNT_IS_PERCENT] = isPercent
+            prefs[Keys.DIVISA_DISCOUNT_APPLY_MODE] = applyMode.name
+            prefs[Keys.DIVISA_DISCOUNT_METHODS] = methods.name
+        }
+    }
+
     suspend fun restoreSettings(settings: StoreSettings) {
         context.dataStore.edit { prefs ->
             prefs[Keys.STORE_NAME] = settings.storeName
             prefs[Keys.RIF] = settings.rif
             prefs[Keys.ADDRESS] = settings.address
             prefs[Keys.PHONE] = settings.phone
+            prefs[Keys.EMAIL] = settings.email.trim().ifBlank { StoreSettings.DEFAULT_EMAIL }
             prefs[Keys.THANK_YOU] = settings.thankYouMessage
             prefs[Keys.FIADO_HOOK] = settings.fiadoHookMessage
             prefs[Keys.LOGO_URI] = settings.logoUri
@@ -200,6 +255,14 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.NEXT_INVOICE_SEQ] = settings.nextInvoiceSeq
             prefs[Keys.CUSTOM_CATEGORIES] = serializeCategories(settings.customCategories)
             prefs[Keys.DELIVERY_ZONES] = DeliveryZone.listToJson(settings.deliveryZones)
+            prefs[Keys.FREE_DELIVERY_ENABLED] = settings.freeDeliveryEnabled
+            prefs[Keys.FREE_DELIVERY_MIN_USD] = settings.freeDeliveryMinUsd
+            prefs[Keys.STANDARD_DELIVERY_COST_USD] = settings.standardDeliveryCostUsd
+            prefs[Keys.DIVISA_DISCOUNT_ENABLED] = settings.divisaDiscountEnabled
+            prefs[Keys.DIVISA_DISCOUNT_VALUE] = settings.divisaDiscountValue
+            prefs[Keys.DIVISA_DISCOUNT_IS_PERCENT] = settings.divisaDiscountIsPercent
+            prefs[Keys.DIVISA_DISCOUNT_APPLY_MODE] = settings.divisaDiscountApplyMode.name
+            prefs[Keys.DIVISA_DISCOUNT_METHODS] = settings.divisaDiscountMethods.name
         }
     }
 }

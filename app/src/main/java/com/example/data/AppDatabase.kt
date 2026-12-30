@@ -21,9 +21,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QuoteEntity::class,
         CustomerEntity::class,
         RefundEntity::class,
-        RefundItemEntity::class
+        RefundItemEntity::class,
+        P2PExchangeEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -234,6 +235,40 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cash_expenses ADD COLUMN originalAmount REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE cash_expenses ADD COLUMN currency TEXT NOT NULL DEFAULT 'USDT'")
+                db.execSQL("ALTER TABLE cash_expenses ADD COLUMN usdtRateUsed REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE cash_expenses ADD COLUMN realUsdtAmount REAL NOT NULL DEFAULT 0.0")
+                db.execSQL(
+                    """
+                    UPDATE cash_expenses
+                    SET originalAmount = CASE WHEN isUsd = 1 THEN amountUsd ELSE amountBs END,
+                        currency = CASE WHEN isUsd = 1 THEN 'USDT' ELSE 'BS' END,
+                        realUsdtAmount = amountUsd
+                    WHERE originalAmount = 0.0 AND realUsdtAmount = 0.0
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS p2p_exchanges (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        shiftId INTEGER NOT NULL,
+                        timestamp INTEGER NOT NULL,
+                        amountBs REAL NOT NULL,
+                        binanceRateUsed REAL NOT NULL,
+                        referenceUsdtRate REAL NOT NULL,
+                        usdtReceived REAL NOT NULL,
+                        exchangeAdjustmentUsdt REAL NOT NULL,
+                        notes TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_p2p_exchanges_shiftId ON p2p_exchanges(shiftId)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -243,7 +278,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "alionshop_store_db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

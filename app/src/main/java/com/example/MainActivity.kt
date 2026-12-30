@@ -348,6 +348,7 @@ private fun AlionShopApp(viewModel: MainViewModel) {
                             viewModel.addExpense(desc, amt, isUsd, cat, method, ts)
                         },
                         onDeleteExpense = viewModel::deleteExpense,
+                        onRecordP2PExchange = viewModel::recordP2PExchange,
                         onGoToCashConfig = { viewModel.selectTab(AppTab.MAS) },
                         products = products,
                         onSaveProduct = viewModel::saveProduct,
@@ -365,6 +366,8 @@ private fun AlionShopApp(viewModel: MainViewModel) {
                         onOpenRateDialog = { showRateDialog = true },
                         onSyncLiveRates = viewModel::syncLiveRates,
                         onSaveDeliveryZones = viewModel::saveDeliveryZones,
+                        onSaveDeliveryConfig = viewModel::saveDeliveryConfig,
+                        onSaveDivisaDiscountConfig = viewModel::saveDivisaDiscountConfig,
                         onSaveCustomer = viewModel::saveCustomer,
                         onToggleCustomerWholesale = viewModel::toggleCustomerWholesale,
                         onDeleteCustomer = viewModel::deleteCustomer,

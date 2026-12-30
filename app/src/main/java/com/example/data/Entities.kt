@@ -238,7 +238,54 @@ data class CashExpenseEntity(
     val amountBs: Double,
     val isUsd: Boolean = true,
     val category: String = "Otros",
-    val paymentMethod: String = "Efectivo USD"
+    val paymentMethod: String = "Efectivo USD",
+    val originalAmount: Double = 0.0,
+    val currency: String = "USDT",
+    val usdtRateUsed: Double = 0.0,
+    val realUsdtAmount: Double = 0.0
+) {
+    val isBsExpense: Boolean
+        get() = !isUsd || currency.equals("BS", ignoreCase = true)
+
+    val effectiveCurrency: String
+        get() = currency.ifBlank { if (isUsd) "USDT" else "BS" }
+
+    val effectiveOriginalAmount: Double
+        get() = when {
+            originalAmount > 0.0 -> originalAmount
+            isBsExpense -> amountBs
+            else -> amountUsd
+        }
+
+    fun effectiveRealUsdt(fallbackUsdtRate: Double): Double {
+        if (realUsdtAmount > 0.0) return InvoiceReceiptHelper.round2(realUsdtAmount)
+        return if (isBsExpense) {
+            val rate = when {
+                usdtRateUsed > 0.0 -> usdtRateUsed
+                fallbackUsdtRate > 0.0 -> fallbackUsdtRate
+                else -> 52.0
+            }
+            InvoiceReceiptHelper.round2((effectiveOriginalAmount / rate).coerceAtLeast(0.0))
+        } else {
+            InvoiceReceiptHelper.round2(effectiveOriginalAmount.coerceAtLeast(0.0))
+        }
+    }
+}
+
+@Entity(
+    tableName = "p2p_exchanges",
+    indices = [Index("shiftId")]
+)
+data class P2PExchangeEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val shiftId: Long = 0L,
+    val timestamp: Long = System.currentTimeMillis(),
+    val amountBs: Double,
+    val binanceRateUsed: Double,
+    val referenceUsdtRate: Double,
+    val usdtReceived: Double,
+    val exchangeAdjustmentUsdt: Double,
+    val notes: String = ""
 )
 
 @Entity(tableName = "quotes")

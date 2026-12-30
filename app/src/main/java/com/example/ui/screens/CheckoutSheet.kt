@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +48,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -63,7 +69,9 @@ import com.example.data.CartItem
 import com.example.data.CrossRateCalculator
 import com.example.data.CustomerEntity
 import com.example.data.CustomerKeyUtils
+import com.example.data.DivisaDiscountApplyMode
 import com.example.data.FiadoWithPayments
+import com.example.data.InvoiceReceiptHelper
 import com.example.data.PaymentEntry
 import com.example.data.PaymentMethod
 import com.example.data.RateType
@@ -115,13 +123,15 @@ fun CheckoutSheet(
         customerPhone: String,
         notes: String,
         isWholesaleCustomer: Boolean,
-        applyDivisaDiscount: Boolean
+        applyDivisaDiscount: Boolean,
+        includeDelivery: Boolean
     ) -> Unit
 ) {
     val activeRate = settings.rateFor(cart.rateType)
     val baseTotalUsd = cart.totalUsd
 
     val quickCustomerLabel = "Cliente rápido"
+    var isQuickCustomer by remember { mutableStateOf(true) }
     var customerName by remember { mutableStateOf(quickCustomerLabel) }
     var customerCedula by remember { mutableStateOf("") }
     var customerPhone by remember { mutableStateOf("") }
@@ -131,6 +141,7 @@ fun CheckoutSheet(
 
     val payments = remember { mutableStateListOf<PaymentEntry>() }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.EFECTIVO_USD) }
+    var showSplitPaymentInput by remember { mutableStateOf(false) }
     var paymentAmountText by remember { mutableStateOf("") }
     var paymentRefText by remember { mutableStateOf("") }
 
@@ -139,40 +150,78 @@ fun CheckoutSheet(
     val wholesaleAppliedCount = remember(cart.items) { cart.items.count { it.wholesaleApplied && it.isWholesaleEligible } }
     val appliedWholesaleSavingsUsd = remember(cart.items) { cart.items.sumOf { it.wholesaleUnitSavingsUsd } }
 
-    var applyDivisaDiscount by remember { mutableStateOf(false) }
-
-    // Optional divisa discount when paying strictly in Efectivo USD or Binance/Zelle
-    val isDivisaEligible = if (payments.isNotEmpty()) {
-        payments.any { it.method == PaymentMethod.EFECTIVO_USD || it.method == PaymentMethod.ZELLE_BINANCE } &&
-            payments.none { !it.method.isUsd || it.method.isCredit }
-    } else {
-        selectedMethod == PaymentMethod.EFECTIVO_USD || selectedMethod == PaymentMethod.ZELLE_BINANCE
+    var applyDivisaDiscount by remember(settings.divisaDiscountEnabled, settings.divisaDiscountApplyMode) {
+        mutableStateOf(
+            settings.divisaDiscountEnabled &&
+                settings.divisaDiscountApplyMode == DivisaDiscountApplyMode.AUTO
+        )
     }
-    val canOfferDivisaDiscount = isDivisaEligible &&
-        appliedWholesaleSavingsUsd <= 0.009 &&
-        cart.divisaSavingsTotalUsd > 0.009
-    val appliedDivisaDiscountUsd = if (canOfferDivisaDiscount && applyDivisaDiscount) {
+
+    // Configurable divisa discount from Más settings (disabled automatically on mixed payments)
+    val isMixedPaymentIntent = payments.size > 1 || (
+        payments.isNotEmpty() && (
+            payments.any { it.method != selectedMethod } ||
+                payments.any { !settings.matchesDivisaPaymentMethod(it.method) || it.method.isCredit }
+            )
+        )
+    val isDivisaEligible = if (isMixedPaymentIntent) {
+        false
+    } else if (payments.isNotEmpty()) {
+        payments.any { settings.matchesDivisaPaymentMethod(it.method) } &&
+            payments.none { !settings.matchesDivisaPaymentMethod(it.method) || it.method.isCredit }
+    } else {
+        settings.matchesDivisaPaymentMethod(selectedMethod)
+    }
+    val divisaDiscountAmountUsd = remember(
+        settings.divisaDiscountEnabled,
+        settings.divisaDiscountValue,
+        settings.divisaDiscountIsPercent,
+        baseTotalUsd,
         cart.divisaSavingsTotalUsd
+    ) {
+        settings.computeDivisaDiscountUsd(baseTotalUsd, cart.divisaSavingsTotalUsd)
+    }
+    val canOfferDivisaDiscount = settings.divisaDiscountEnabled &&
+        isDivisaEligible &&
+        appliedWholesaleSavingsUsd <= 0.009 &&
+        divisaDiscountAmountUsd > 0.009
+    var includeDelivery by remember { mutableStateOf(false) }
+    val deliveryEval = remember(
+        includeDelivery,
+        baseTotalUsd,
+        settings.freeDeliveryEnabled,
+        settings.freeDeliveryMinUsd,
+        settings.standardDeliveryCostUsd
+    ) {
+        settings.evaluateDelivery(includeDelivery, baseTotalUsd)
+    }
+    val appliedDivisaDiscountUsd = if (canOfferDivisaDiscount && applyDivisaDiscount) {
+        divisaDiscountAmountUsd
     } else 0.0
-    val totalUsd = (baseTotalUsd - appliedDivisaDiscountUsd).coerceAtLeast(0.0)
-    // Automatic silent conversion using unrounded base `totalUsd` * active Binance rate (no intermediate rounding)
+    val totalUsd = InvoiceReceiptHelper.round2(
+        (baseTotalUsd - appliedDivisaDiscountUsd + deliveryEval.costUsd).coerceAtLeast(0.0)
+    )
+    // Automatic silent conversion using active Binance rate, rounded exact 2 decimals
     val bcvRate = settings.bcvRate
     val binanceRate = settings.binanceRate
     val safeBcv = if (bcvRate > 0.0) bcvRate else 52.0
     val safeBinance = if (binanceRate > 0.0) binanceRate else safeBcv
     val totalCross = CrossRateCalculator.calculate(totalUsd, safeBcv, safeBinance)
-    val totalBs = totalCross.bsAtBinance
+    val totalBs = InvoiceReceiptHelper.round2(totalCross.bsAtBinance)
     val bsConversionRate = safeBinance
-    val isBsSelected = !selectedMethod.isUsd
+    val isBsSelected = !selectedMethod.isUsd && !selectedMethod.isCredit
 
-    val totalCoveredUsd = payments.sumOf { it.amountUsdEquivalent }
-    val remainingUsd = (totalUsd - totalCoveredUsd).coerceAtLeast(0.0)
-    val overpaidUsd = (totalCoveredUsd - totalUsd).coerceAtLeast(0.0)
+    val totalCoveredUsd = InvoiceReceiptHelper.round2(payments.sumOf { it.amountUsdEquivalent })
+    val remainingUsd = InvoiceReceiptHelper.round2((totalUsd - totalCoveredUsd).coerceAtLeast(0.0))
+    val remainingBs = InvoiceReceiptHelper.round2(remainingUsd * bsConversionRate)
+    val overpaidUsd = InvoiceReceiptHelper.round2((totalCoveredUsd - totalUsd).coerceAtLeast(0.0))
+    val overpaidBs = InvoiceReceiptHelper.round2(overpaidUsd * bsConversionRate)
     val hasFiado = payments.any { it.method.isCredit }
     val isQuickCustomerName = customerName.trim().equals(quickCustomerLabel, ignoreCase = true)
     val fiadoNeedsRealName = hasFiado || selectedMethod.isCredit
     val fiadoValid = !hasFiado || (customerName.trim().isNotBlank() && !isQuickCustomerName)
-    val canFinalize = cart.items.isNotEmpty() && totalCoveredUsd + 0.01 >= totalUsd && fiadoValid
+    val showCustomerFields = !isQuickCustomer || includeDelivery || fiadoNeedsRealName
+    val canFinalize = cart.items.isNotEmpty() && remainingUsd <= 0.009 && fiadoValid
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -575,7 +624,11 @@ fun CheckoutSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "-${Formatters.usd(cart.divisaSavingsTotalUsd)}",
+                                        text = if (settings.divisaDiscountValue > 0.009 && settings.divisaDiscountIsPercent) {
+                                            "-${Formatters.usd(divisaDiscountAmountUsd)} (${Formatters.qty(settings.divisaDiscountValue)}%)"
+                                        } else {
+                                            "-${Formatters.usd(divisaDiscountAmountUsd)}"
+                                        },
                                         fontFamily = FredokaFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp,
@@ -587,8 +640,10 @@ fun CheckoutSheet(
                                         val nextApply = !applyDivisaDiscount
                                         applyDivisaDiscount = nextApply
                                         if (payments.isEmpty() && paymentAmountText.isNotBlank()) {
-                                            val nextDiscount = if (nextApply) cart.divisaSavingsTotalUsd else 0.0
-                                            val nextTotalUsd = (baseTotalUsd - nextDiscount).coerceAtLeast(0.0)
+                                            val nextDiscount = if (nextApply) divisaDiscountAmountUsd else 0.0
+                                            val nextTotalUsd = InvoiceReceiptHelper.round2(
+                                                (baseTotalUsd - nextDiscount + deliveryEval.costUsd).coerceAtLeast(0.0)
+                                            )
                                             val defaultAmt = if (selectedMethod.isUsd) nextTotalUsd else nextTotalUsd * bsConversionRate
                                             paymentAmountText = if (defaultAmt > 0.009) String.format(java.util.Locale.US, "%.2f", defaultAmt) else ""
                                         }
@@ -657,6 +712,21 @@ fun CheckoutSheet(
                                     )
                                 }
                             }
+                            if (includeDelivery) {
+                                val heroDeliveryValue = when {
+                                    deliveryEval.isFree -> if (isBsSelected) "Bs. 0,00" else "$0.00"
+                                    isBsSelected -> "+${Formatters.bs(InvoiceReceiptHelper.round2(deliveryEval.costUsd * bsConversionRate))}"
+                                    else -> "+${Formatters.usd(deliveryEval.costUsd)}"
+                                }
+                                Text(
+                                    text = "${deliveryEval.label}: $heroDeliveryValue",
+                                    fontFamily = ChakraPetchFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    color = if (deliveryEval.isFree) SageSuccess else ChampagneBronze,
+                                    modifier = Modifier.testTag("checkout_hero_delivery_info")
+                                )
+                            }
                         }
                     }
 
@@ -664,19 +734,41 @@ fun CheckoutSheet(
                     Text("MÉTODO DE PAGO", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = DeepGraphite)
                     val selectMethodAction: (PaymentMethod) -> Unit = { method ->
                         selectedMethod = method
-                        if (method.isCredit && customerName.trim().equals(quickCustomerLabel, ignoreCase = true)) {
-                            customerName = ""
+                        if (method.isCredit) {
+                            isQuickCustomer = false
+                            if (customerName.trim().equals(quickCustomerLabel, ignoreCase = true)) {
+                                customerName = ""
+                            }
+                        }
+                        val nextIsMixed = payments.size > 1 || (
+                            payments.isNotEmpty() && (
+                                payments.any { it.method != method } ||
+                                    payments.any { !settings.matchesDivisaPaymentMethod(it.method) || it.method.isCredit }
+                                )
+                            )
+                        val nextTotalUsd = if (!nextIsMixed &&
+                            payments.isEmpty() &&
+                            settings.divisaDiscountEnabled &&
+                            applyDivisaDiscount &&
+                            settings.matchesDivisaPaymentMethod(method) &&
+                            appliedWholesaleSavingsUsd <= 0.009
+                        ) {
+                            InvoiceReceiptHelper.round2(
+                                (baseTotalUsd - divisaDiscountAmountUsd + deliveryEval.costUsd).coerceAtLeast(0.0)
+                            )
+                        } else {
+                            InvoiceReceiptHelper.round2((baseTotalUsd + deliveryEval.costUsd).coerceAtLeast(0.0))
                         }
                         val nextRemainingUsd = if (payments.isEmpty()) {
-                            val nextEligible = method == PaymentMethod.EFECTIVO_USD || method == PaymentMethod.ZELLE_BINANCE
-                            val nextDiscount = if (applyDivisaDiscount && nextEligible && appliedWholesaleSavingsUsd <= 0.009) {
-                                cart.divisaSavingsTotalUsd
-                            } else 0.0
-                            (baseTotalUsd - nextDiscount).coerceAtLeast(0.0)
+                            nextTotalUsd
                         } else {
-                            remainingUsd
+                            InvoiceReceiptHelper.round2((nextTotalUsd - totalCoveredUsd).coerceAtLeast(0.0))
                         }
-                        val defaultAmt = if (method.isUsd) nextRemainingUsd else nextRemainingUsd * bsConversionRate
+                        val defaultAmt = if (method.isUsd || method.isCredit) {
+                            nextRemainingUsd
+                        } else {
+                            InvoiceReceiptHelper.round2(nextRemainingUsd * bsConversionRate)
+                        }
                         paymentAmountText = if (defaultAmt > 0.009) String.format(java.util.Locale.US, "%.2f", defaultAmt) else ""
                     }
 
@@ -707,100 +799,155 @@ fun CheckoutSheet(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = paymentAmountText,
-                            onValueChange = { paymentAmountText = it },
-                            label = { Text(if (selectedMethod.isUsd) "Monto USD ($)" else "Monto Bs.") },
-                            placeholder = {
-                                val sugg = if (selectedMethod.isUsd) remainingUsd else remainingUsd * bsConversionRate
-                                Text(String.format(java.util.Locale.US, "%.2f", sugg))
-                            },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("payment_amount_input")
-                        )
-                        if (!selectedMethod.isCash && !selectedMethod.isCredit) {
-                            OutlinedTextField(
-                                value = paymentRefText,
-                                onValueChange = { paymentRefText = it },
-                                label = { Text("Ref.") },
-                                singleLine = true,
-                                modifier = Modifier.width(105.dp)
-                            )
-                        }
+                    if (remainingUsd > 0.009) {
                         Button(
                             onClick = {
-                                val fallback = if (selectedMethod.isUsd) remainingUsd else remainingUsd * bsConversionRate
-                                val amt = paymentAmountText.replace(",", ".").toDoubleOrNull() ?: fallback
-                                if (amt > 0.0) {
-                                    if (selectedMethod.isCredit && customerName.trim().equals(quickCustomerLabel, ignoreCase = true)) {
+                                if (selectedMethod.isCredit) {
+                                    isQuickCustomer = false
+                                    if (customerName.trim().equals(quickCustomerLabel, ignoreCase = true)) {
                                         customerName = ""
                                     }
-                                    val eqUsd = if (selectedMethod.isUsd) amt else amt / bsConversionRate
-                                    payments.add(
-                                        PaymentEntry(
-                                            method = selectedMethod,
-                                            amountOriginal = amt,
-                                            amountUsdEquivalent = eqUsd,
-                                            reference = paymentRefText.trim()
-                                        )
-                                    )
-                                    paymentAmountText = ""
-                                    paymentRefText = ""
                                 }
+                                val orig = if (selectedMethod.isUsd || selectedMethod.isCredit) remainingUsd else remainingBs
+                                payments.add(PaymentEntry(selectedMethod, orig, remainingUsd))
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = DeepGraphite),
-                            modifier = Modifier.height(56.dp).testTag("add_payment_entry_button")
-                        ) {
-                            Text("SUMAR", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                    }
-
-                    // Clean silent reconversion readout only when relevant (never for plain Efectivo USD)
-                    val typedAmt = paymentAmountText.replace(",", ".").toDoubleOrNull()
-                    if (typedAmt != null && typedAmt > 0.0) {
-                        val appliedLine = when {
-                            isBsSelected -> "Equiv. aplicada: ${Formatters.usd(typedAmt / bsConversionRate)}"
-                            selectedMethod == PaymentMethod.ZELLE_BINANCE -> "Equiv. aplicada: ${Formatters.usd(typedAmt)} USDT"
-                            else -> null
-                        }
-                        if (appliedLine != null) {
-                            Text(
-                                text = appliedLine,
-                                fontFamily = ChakraPetchFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp,
-                                color = ChampagneBronze
-                            )
-                        }
-                    }
-
-                    if (payments.isEmpty() && totalUsd > 0) {
-                        OutlinedButton(
-                            onClick = {
-                                if (selectedMethod.isCredit && customerName.trim().equals(quickCustomerLabel, ignoreCase = true)) {
-                                    customerName = ""
-                                }
-                                val orig = if (selectedMethod.isUsd) totalUsd else totalBs
-                                payments.add(PaymentEntry(selectedMethod, orig, totalUsd))
-                            },
-                            border = BorderStroke(1.5.dp, ChampagneBronze),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DeepGraphite,
+                                contentColor = SurfaceCream
+                            ),
+                            border = BorderStroke(1.dp, ChampagneBronze.copy(alpha = 0.55f)),
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("quick_exact_pay_button")
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("quick_exact_pay_button")
                         ) {
-                            val quickAmt = if (selectedMethod.isUsd) Formatters.usd(totalUsd) else Formatters.bs(totalBs)
+                            val quickAmt = if (selectedMethod.isUsd || selectedMethod.isCredit) {
+                                Formatters.usd(remainingUsd)
+                            } else {
+                                Formatters.bs(remainingBs)
+                            }
                             Text(
                                 "COBRAR EXACTO · ${selectedMethod.label.uppercase()} ($quickAmt)",
                                 fontFamily = ChakraPetchFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
-                                color = DeepGraphite
+                                color = SurfaceCream,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                        }
+                    }
+
+                    // Discreet toggle link to reveal split/partial payment input only on demand
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        TextButton(
+                            onClick = { showSplitPaymentInput = !showSplitPaymentInput },
+                            modifier = Modifier.testTag("toggle_split_payment_link")
+                        ) {
+                            Text(
+                                text = if (showSplitPaymentInput) {
+                                    "− Ocultar dividir pago / abono parcial"
+                                } else {
+                                    "+ Dividir pago / Abono parcial"
+                                },
+                                fontFamily = FredokaFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.5.sp,
+                                color = StoneGray
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showSplitPaymentInput,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = paymentAmountText,
+                                    onValueChange = { paymentAmountText = it },
+                                    label = { Text(if (selectedMethod.isUsd) "Monto USD ($)" else "Monto Bs.") },
+                                    placeholder = {
+                                        val sugg = if (selectedMethod.isUsd || selectedMethod.isCredit) remainingUsd else remainingBs
+                                        Text(String.format(java.util.Locale.US, "%.2f", sugg))
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("payment_amount_input")
+                                )
+                                if (!selectedMethod.isCash && !selectedMethod.isCredit) {
+                                    OutlinedTextField(
+                                        value = paymentRefText,
+                                        onValueChange = { paymentRefText = it },
+                                        label = { Text("Ref.") },
+                                        singleLine = true,
+                                        modifier = Modifier.width(105.dp)
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        val fallback = if (selectedMethod.isUsd || selectedMethod.isCredit) remainingUsd else remainingBs
+                                        val rawAmt = paymentAmountText.replace(",", ".").toDoubleOrNull() ?: fallback
+                                        val amt = InvoiceReceiptHelper.round2(rawAmt)
+                                        if (amt > 0.009) {
+                                            if (selectedMethod.isCredit) {
+                                                isQuickCustomer = false
+                                                if (customerName.trim().equals(quickCustomerLabel, ignoreCase = true)) {
+                                                    customerName = ""
+                                                }
+                                            }
+                                            val eqUsd = if (selectedMethod.isUsd || selectedMethod.isCredit) {
+                                                amt
+                                            } else {
+                                                InvoiceReceiptHelper.round2(amt / bsConversionRate)
+                                            }
+                                            payments.add(
+                                                PaymentEntry(
+                                                    method = selectedMethod,
+                                                    amountOriginal = amt,
+                                                    amountUsdEquivalent = eqUsd,
+                                                    reference = paymentRefText.trim()
+                                                )
+                                            )
+                                            paymentAmountText = ""
+                                            paymentRefText = ""
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = DeepGraphite),
+                                    modifier = Modifier.height(56.dp).testTag("add_payment_entry_button")
+                                ) {
+                                    Text("SUMAR", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                            }
+
+                            // Clean silent reconversion readout only when relevant (never for plain Efectivo USD)
+                            val typedAmt = paymentAmountText.replace(",", ".").toDoubleOrNull()
+                            if (typedAmt != null && typedAmt > 0.0) {
+                                val appliedLine = when {
+                                    isBsSelected -> "Equiv. aplicada: ${Formatters.usdt(InvoiceReceiptHelper.round2(typedAmt / bsConversionRate))}"
+                                    selectedMethod == PaymentMethod.ZELLE_BINANCE -> "Equiv. aplicada: ${Formatters.usdt(InvoiceReceiptHelper.round2(typedAmt))}"
+                                    else -> null
+                                }
+                                if (appliedLine != null) {
+                                    Text(
+                                        text = appliedLine,
+                                        fontFamily = ChakraPetchFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        color = ChampagneBronze
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -817,12 +964,18 @@ fun CheckoutSheet(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        val orig = if (p.method.isUsd) Formatters.usd(p.amountOriginal) else Formatters.bs(p.amountOriginal)
+                                        val amtRounded = InvoiceReceiptHelper.round2(p.amountOriginal)
+                                        val orig = if (p.method.isUsd || p.method.isCredit) {
+                                            Formatters.usd(amtRounded)
+                                        } else {
+                                            "${Formatters.bs(amtRounded)} (${Formatters.usdt(InvoiceReceiptHelper.round2(p.amountUsdEquivalent))})"
+                                        }
                                         Text(
                                             text = "${p.method.label}: $orig" + if (p.reference.isNotBlank()) " (${p.reference})" else "",
                                             fontFamily = FredokaFamily,
                                             fontSize = 13.sp,
-                                            color = if (p.method.isCredit) WarmTerracotta else DeepGraphite
+                                            color = if (p.method.isCredit) WarmTerracotta else DeepGraphite,
+                                            modifier = Modifier.weight(1f).padding(end = 4.dp)
                                         )
                                         IconButton(onClick = { payments.removeAt(i) }) {
                                             Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar pago", tint = WarmTerracotta, modifier = Modifier.size(18.dp))
@@ -833,59 +986,108 @@ fun CheckoutSheet(
                         }
                     }
 
-                    // Remaining / Change Calculator
+                    // Remaining / Change Calculator in exact currency of currently selected payment method
                     Surface(
-                        color = if (remainingUsd > 0.01) TerracottaTint else SageTint,
+                        color = if (remainingUsd > 0.009) TerracottaTint else SageTint,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("checkout_remaining_bar")
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (remainingUsd > 0.01) {
+                            val showInBs = isBsSelected
+                            if (remainingUsd > 0.009) {
                                 Text("FALTA POR COBRAR", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = WarmTerracotta)
                                 Text(
-                                    "${Formatters.usd(remainingUsd)}  ·  ${Formatters.bs(remainingUsd * bsConversionRate)}",
+                                    text = if (showInBs) Formatters.bs(remainingBs) else Formatters.usd(remainingUsd),
                                     fontFamily = FredokaFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 15.5.sp,
-                                    color = WarmTerracotta
+                                    fontSize = 16.sp,
+                                    color = WarmTerracotta,
+                                    modifier = Modifier.testTag("checkout_remaining_amount")
                                 )
                             } else {
-                                Text(if (overpaidUsd > 0.01) "VUELTO EXACTO" else "CUENTA CUBIERTA", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = SageSuccess)
+                                Text(if (overpaidUsd > 0.009) "VUELTO EXACTO" else "CUENTA CUBIERTA", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = SageSuccess)
                                 Text(
-                                    "${Formatters.usd(overpaidUsd)}  ·  ${Formatters.bs(overpaidUsd * bsConversionRate)}",
+                                    text = if (showInBs) Formatters.bs(overpaidBs) else Formatters.usd(overpaidUsd),
                                     fontFamily = FredokaFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 15.5.sp,
-                                    color = SageSuccess
+                                    fontSize = 16.sp,
+                                    color = SageSuccess,
+                                    modifier = Modifier.testTag("checkout_remaining_amount")
                                 )
                             }
                         }
                     }
 
-                    // Customer details + quick saved customer picker + wholesale toggle
+                    // Compact single-row customer details header: DATOS DEL CLIENTE + Cliente rápido + Mayorista
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            if (hasFiado) "DATOS DEL CLIENTE (OBLIGATORIO PARA FIADO)" else "DATOS DEL CLIENTE",
-                            fontFamily = ChakraPetchFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp,
-                            color = if (hasFiado) WarmTerracotta else StoneGray
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Text(
-                                "Mayorista",
+                                text = if (hasFiado) "DATOS DEL CLIENTE *" else "DATOS DEL CLIENTE",
                                 fontFamily = ChakraPetchFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp,
-                                color = if (isWholesaleCustomer) SageSuccess else StoneGray
+                                fontSize = 10.sp,
+                                letterSpacing = (-0.2).sp,
+                                color = if (hasFiado) WarmTerracotta else StoneGray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Surface(
+                                onClick = {
+                                    val nextQuick = !isQuickCustomer
+                                    isQuickCustomer = nextQuick
+                                    if (nextQuick) {
+                                        customerName = quickCustomerLabel
+                                        customerCedula = ""
+                                        customerPhone = ""
+                                        isWholesaleCustomer = false
+                                    } else if (customerName.trim().equals(quickCustomerLabel, ignoreCase = true)) {
+                                        customerName = ""
+                                    }
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = if (isQuickCustomer) DeepGraphite else SurfaceCream,
+                                border = BorderStroke(1.dp, if (isQuickCustomer) DeepGraphite else BorderSoft),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("checkout_quick_customer_chip")
+                            ) {
+                                Text(
+                                    text = quickCustomerLabel,
+                                    fontFamily = FredokaFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.5.sp,
+                                    color = if (isQuickCustomer) ChampagneBronze else DeepGraphite,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Mayorista",
+                                fontFamily = ChakraPetchFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = if (isWholesaleCustomer) SageSuccess else StoneGray,
+                                maxLines = 1,
+                                softWrap = false
                             )
                             Switch(
                                 checked = isWholesaleCustomer,
@@ -922,147 +1124,140 @@ fun CheckoutSheet(
                         }.take(5)
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Start,
-                        verticalAlignment = Alignment.CenterVertically
+                    AnimatedVisibility(
+                        visible = showCustomerFields,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
                     ) {
-                        FilterChip(
-                            selected = isQuickCustomerName,
-                            onClick = {
-                                customerName = quickCustomerLabel
-                                customerCedula = ""
-                                customerPhone = ""
-                                isWholesaleCustomer = false
-                            },
-                            label = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (hasFiado) {
                                 Text(
-                                    text = quickCustomerLabel,
+                                    text = "Datos obligatorios para Fiado (Crédito)",
                                     fontFamily = FredokaFamily,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = DeepGraphite,
-                                selectedLabelColor = ChampagneBronze,
-                                containerColor = SurfaceCream,
-                                labelColor = DeepGraphite
-                            ),
-                            modifier = Modifier.testTag("checkout_quick_customer_chip")
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = customerName,
-                        onValueChange = { customerName = it },
-                        label = { Text("Nombre") },
-                        placeholder = {
-                            if (fiadoNeedsRealName) {
-                                Text("Escribe el nombre real del cliente")
-                            }
-                        },
-                        supportingText = if (fiadoNeedsRealName && (customerName.trim().isBlank() || isQuickCustomerName)) {
-                            {
-                                Text(
-                                    text = "Para registrar un Fiado (Crédito), escribe el nombre real del cliente.",
-                                    color = WarmTerracotta,
-                                    fontFamily = FredokaFamily,
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    color = WarmTerracotta
                                 )
                             }
-                        } else null,
-                        isError = fiadoNeedsRealName && (customerName.trim().isBlank() || isQuickCustomerName),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("checkout_customer_name")
-                    )
 
-                    if (fiadoMatchesByQuery.isNotEmpty()) {
-                        Surface(
-                            color = SurfaceCream,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, WarmTerracotta.copy(alpha = 0.4f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                                fiadoMatchesByQuery.forEach { fwp ->
-                                    val acc = fwp.account
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                customerName = acc.customerName
-                                                customerCedula = acc.customerCedula
-                                                customerPhone = acc.customerPhone
-                                            }
-                                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                            OutlinedTextField(
+                                value = customerName,
+                                onValueChange = {
+                                    customerName = it
+                                    if (!it.trim().equals(quickCustomerLabel, ignoreCase = true)) {
+                                        isQuickCustomer = false
+                                    }
+                                },
+                                label = { Text("Nombre") },
+                                placeholder = {
+                                    if (fiadoNeedsRealName) {
+                                        Text("Escribe el nombre real del cliente")
+                                    }
+                                },
+                                supportingText = if (fiadoNeedsRealName && (customerName.trim().isBlank() || isQuickCustomerName)) {
+                                    {
                                         Text(
-                                            text = acc.customerName,
+                                            text = "Para registrar un Fiado (Crédito), escribe el nombre real del cliente.",
+                                            color = WarmTerracotta,
                                             fontFamily = FredokaFamily,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 13.sp,
-                                            color = DeepGraphite
+                                            fontSize = 11.sp
                                         )
-                                        Text(
-                                            text = "Debe ${Formatters.usd(acc.balanceUsd)} · Unificar",
-                                            fontFamily = ChakraPetchFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp,
-                                            color = WarmTerracotta
-                                        )
+                                    }
+                                } else null,
+                                isError = fiadoNeedsRealName && (customerName.trim().isBlank() || isQuickCustomerName),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("checkout_customer_name")
+                            )
+
+                            if (fiadoMatchesByQuery.isNotEmpty()) {
+                                Surface(
+                                    color = SurfaceCream,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, WarmTerracotta.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                        fiadoMatchesByQuery.forEach { fwp ->
+                                            val acc = fwp.account
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        customerName = acc.customerName
+                                                        customerCedula = acc.customerCedula
+                                                        customerPhone = acc.customerPhone
+                                                        isQuickCustomer = false
+                                                    }
+                                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = acc.customerName,
+                                                    fontFamily = FredokaFamily,
+                                                    fontWeight = FontWeight.Medium,
+                                                    fontSize = 13.sp,
+                                                    color = DeepGraphite
+                                                )
+                                                Text(
+                                                    text = "Debe ${Formatters.usd(acc.balanceUsd)} · Unificar",
+                                                    fontFamily = ChakraPetchFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.5.sp,
+                                                    color = WarmTerracotta
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    if (hasFiado && matchedOpenFiado != null) {
-                        val addedFiadoUsd = payments.filter { it.method.isCredit }.sumOf { it.amountUsdEquivalent }
-                        val newTotalDebt = matchedOpenFiado.account.balanceUsd + addedFiadoUsd
-                        Surface(
-                            color = TerracottaTint,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, WarmTerracotta.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth().testTag("fiado_unify_banner")
-                        ) {
-                            Text(
-                                text = "Se unificará con la cuenta abierta de ${matchedOpenFiado.account.customerName}: ${Formatters.usd(matchedOpenFiado.account.balanceUsd)} + ${Formatters.usd(addedFiadoUsd)} = ${Formatters.usd(newTotalDebt)}",
-                                fontFamily = FredokaFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp,
-                                color = WarmTerracotta,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            if (hasFiado && matchedOpenFiado != null) {
+                                val addedFiadoUsd = payments.filter { it.method.isCredit }.sumOf { it.amountUsdEquivalent }
+                                val newTotalDebt = matchedOpenFiado.account.balanceUsd + addedFiadoUsd
+                                Surface(
+                                    color = TerracottaTint,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, WarmTerracotta.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth().testTag("fiado_unify_banner")
+                                ) {
+                                    Text(
+                                        text = "Se unificará con la cuenta abierta de ${matchedOpenFiado.account.customerName}: ${Formatters.usd(matchedOpenFiado.account.balanceUsd)} + ${Formatters.usd(addedFiadoUsd)} = ${Formatters.usd(newTotalDebt)}",
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp,
+                                        color = WarmTerracotta,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = customerCedula,
+                                    onValueChange = { customerCedula = it },
+                                    label = { Text("Cédula") },
+                                    placeholder = { Text("V-12345678") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("checkout_customer_cedula")
+                                )
+                                OutlinedTextField(
+                                    value = customerPhone,
+                                    onValueChange = { customerPhone = it },
+                                    label = { Text("WhatsApp") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("checkout_customer_phone")
+                                )
+                            }
+                            OutlinedTextField(
+                                value = notes,
+                                onValueChange = { notes = it },
+                                label = { Text("Nota de entrega (opcional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = customerCedula,
-                            onValueChange = { customerCedula = it },
-                            label = { Text("Cédula") },
-                            placeholder = { Text("V-12345678") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("checkout_customer_cedula")
-                        )
-                        OutlinedTextField(
-                            value = customerPhone,
-                            onValueChange = { customerPhone = it },
-                            label = { Text("WhatsApp") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("checkout_customer_phone")
-                        )
-                    }
-                    OutlinedTextField(
-                        value = notes,
-                        onValueChange = { notes = it },
-                        label = { Text("Nota de entrega (opcional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -1073,30 +1268,69 @@ fun CheckoutSheet(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            onUpdateCustomer(customerName, customerCedula, customerPhone, notes)
-                            onOpenDeliveryQuote()
+                            val nextDelivery = !includeDelivery
+                            includeDelivery = nextDelivery
+                            if (payments.isEmpty() && paymentAmountText.isNotBlank()) {
+                                val nextEval = settings.evaluateDelivery(nextDelivery, baseTotalUsd)
+                                val nextTotalUsd = InvoiceReceiptHelper.round2(
+                                    (baseTotalUsd - appliedDivisaDiscountUsd + nextEval.costUsd).coerceAtLeast(0.0)
+                                )
+                                val defaultAmt = if (selectedMethod.isUsd) nextTotalUsd else nextTotalUsd * bsConversionRate
+                                paymentAmountText = if (defaultAmt > 0.009) String.format(java.util.Locale.US, "%.2f", defaultAmt) else ""
+                            }
                         },
-                        border = BorderStroke(1.dp, DeepGraphite),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = when {
+                                includeDelivery && deliveryEval.isFree -> SageTint
+                                includeDelivery -> BronzeTint
+                                else -> SurfaceCream
+                            }
+                        ),
+                        border = BorderStroke(
+                            width = if (includeDelivery) 1.5.dp else 1.dp,
+                            color = when {
+                                includeDelivery && deliveryEval.isFree -> SageSuccess
+                                includeDelivery -> ChampagneBronze
+                                else -> DeepGraphite
+                            }
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.height(52.dp).testTag("checkout_delivery_quote_button")
                     ) {
-                        Icon(Icons.Outlined.LocalShipping, contentDescription = "Cotizar para delivery", tint = DeepGraphite, modifier = Modifier.size(18.dp))
+                        val deliveryTint = if (includeDelivery && deliveryEval.isFree) SageSuccess else DeepGraphite
+                        Icon(
+                            Icons.Outlined.LocalShipping,
+                            contentDescription = if (includeDelivery) "Quitar delivery" else "Activar delivery",
+                            tint = deliveryTint,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(Modifier.width(4.dp))
-                        Text("DELIVERY", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, color = DeepGraphite)
+                        Text(
+                            text = "DELIVERY",
+                            fontFamily = ChakraPetchFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            color = deliveryTint,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     Button(
                         onClick = {
+                            val changeUsdOut = if (overpaidUsd > 0.009 && !isBsSelected) overpaidUsd else 0.0
+                            val changeBsOut = if (overpaidUsd > 0.009 && isBsSelected) overpaidBs else 0.0
                             onUpdateCustomer(customerName, customerCedula, customerPhone, notes)
                             onConfirmSale(
                                 payments.toList(),
-                                overpaidUsd,
-                                overpaidUsd * bsConversionRate,
+                                changeUsdOut,
+                                changeBsOut,
                                 customerName,
                                 customerCedula,
                                 customerPhone,
                                 notes,
                                 isWholesaleCustomer,
-                                applyDivisaDiscount && canOfferDivisaDiscount
+                                applyDivisaDiscount && canOfferDivisaDiscount && payments.size <= 1,
+                                includeDelivery
                             )
                         },
                         enabled = canFinalize,

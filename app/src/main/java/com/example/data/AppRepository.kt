@@ -43,6 +43,7 @@ class AppRepository(
     val shiftsFlow: Flow<List<CashShiftEntity>> = cashDao.observeShifts()
     val activeShiftFlow: Flow<CashShiftEntity?> = cashDao.observeActiveShift()
     val expensesFlow: Flow<List<CashExpenseEntity>> = cashDao.observeAllExpenses()
+    val p2pExchangesFlow: Flow<List<P2PExchangeEntity>> = cashDao.observeP2PExchanges()
     val settingsFlow: Flow<StoreSettings> = settingsRepo.settingsFlow
 
     suspend fun ensureDemoDataSeeded() = withContext(Dispatchers.IO) {
@@ -350,16 +351,21 @@ class AppRepository(
                         notes = "Apertura de turno"
                     )
                 )
+                val demoUsdtRate = current.binanceRate.takeIf { it > 0.0 } ?: rateBcv
                 cashDao.insertExpense(
                     CashExpenseEntity(
                         shiftId = shiftId,
                         timestamp = now - 90 * 60 * 1000L,
                         description = "Bolsas de regalo boutique",
                         amountUsd = 4.50,
-                        amountBs = 4.50 * rateBcv,
+                        amountBs = InvoiceReceiptHelper.round2(4.50 * demoUsdtRate),
                         isUsd = true,
                         category = ExpenseCategories.OTROS,
-                        paymentMethod = ExpensePaymentMethods.EFECTIVO_USD
+                        paymentMethod = ExpensePaymentMethods.EFECTIVO_USD,
+                        originalAmount = 4.50,
+                        currency = "USDT",
+                        usdtRateUsed = demoUsdtRate,
+                        realUsdtAmount = 4.50
                     )
                 )
             }
@@ -1273,30 +1279,66 @@ class AppRepository(
         description: String,
         amount: Double,
         isUsd: Boolean,
-        rateValue: Double,
+        usdtRate: Double,
         category: String = ExpenseCategories.OTROS,
-        paymentMethod: String = if (isUsd) ExpensePaymentMethods.EFECTIVO_USD else ExpensePaymentMethods.EFECTIVO_BS,
+        paymentMethod: String = if (isUsd) ExpensePaymentMethods.EFECTIVO_USD else ExpensePaymentMethods.PAGO_MOVIL,
         timestamp: Long = System.currentTimeMillis()
     ) = withContext(Dispatchers.IO) {
-        val safeRate = if (rateValue > 0.0) rateValue else 52.0
-        val amtUsd = if (isUsd) amount else amount / safeRate
-        val amtBs = if (isUsd) amount * safeRate else amount
+        val safeUsdtRate = if (usdtRate > 0.0) usdtRate else 52.0
+        val cleanOriginal = InvoiceReceiptHelper.round2(amount.coerceAtLeast(0.0))
+        val realUsdt = if (isUsd) cleanOriginal else InvoiceReceiptHelper.round2(cleanOriginal / safeUsdtRate)
+        val amtBs = if (isUsd) InvoiceReceiptHelper.round2(cleanOriginal * safeUsdtRate) else cleanOriginal
         cashDao.insertExpense(
             CashExpenseEntity(
                 shiftId = shiftId,
                 timestamp = timestamp,
                 description = description.trim(),
-                amountUsd = amtUsd,
+                amountUsd = realUsdt,
                 amountBs = amtBs,
                 isUsd = isUsd,
                 category = category,
-                paymentMethod = paymentMethod
+                paymentMethod = paymentMethod,
+                originalAmount = cleanOriginal,
+                currency = if (isUsd) "USDT" else "BS",
+                usdtRateUsed = safeUsdtRate,
+                realUsdtAmount = realUsdt
             )
         )
     }
 
     suspend fun deleteExpense(expense: CashExpenseEntity) = withContext(Dispatchers.IO) {
         cashDao.deleteExpense(expense)
+    }
+
+    suspend fun recordP2PExchange(
+        shiftId: Long,
+        amountBs: Double,
+        binanceRateUsed: Double,
+        referenceUsdtRate: Double,
+        notes: String = ""
+    ): P2PExchangeEntity = withContext(Dispatchers.IO) {
+        val cleanBs = InvoiceReceiptHelper.round2(amountBs.coerceAtLeast(0.0))
+        val safeRate = if (binanceRateUsed > 0.0) binanceRateUsed else referenceUsdtRate.coerceAtLeast(0.01)
+        val safeRef = if (referenceUsdtRate > 0.0) referenceUsdtRate else safeRate
+        val usdtReceived = InvoiceReceiptHelper.round2(cleanBs / safeRate)
+        val expectedUsdt = InvoiceReceiptHelper.round2(cleanBs / safeRef)
+        val adjustmentUsdt = InvoiceReceiptHelper.round2(usdtReceived - expectedUsdt)
+        val entity = P2PExchangeEntity(
+            shiftId = shiftId,
+            timestamp = System.currentTimeMillis(),
+            amountBs = cleanBs,
+            binanceRateUsed = safeRate,
+            referenceUsdtRate = safeRef,
+            usdtReceived = usdtReceived,
+            exchangeAdjustmentUsdt = adjustmentUsdt,
+            notes = notes.trim()
+        )
+        val id = cashDao.insertP2PExchange(entity)
+        entity.copy(id = id)
+    }
+
+    suspend fun deleteP2PExchange(exchange: P2PExchangeEntity) = withContext(Dispatchers.IO) {
+        cashDao.deleteP2PExchange(exchange)
     }
 
     suspend fun createQuote(
@@ -1406,6 +1448,7 @@ class AppRepository(
             productDao.deleteAllVariants()
             productDao.deleteAllProducts()
             cashDao.deleteAllExpenses()
+            cashDao.deleteAllP2PExchanges()
             cashDao.deleteAllShifts()
             quoteDao.deleteAllQuotes()
             customerDao.deleteAllCustomers()
@@ -1433,6 +1476,7 @@ class AppRepository(
                 put("rif", settings.rif)
                 put("address", settings.address)
                 put("phone", settings.phone)
+                put("email", settings.email)
                 put("thankYouMessage", settings.thankYouMessage)
                 put("fiadoHookMessage", settings.fiadoHookMessage)
                 put("bcvRate", settings.bcvRate)
@@ -1442,6 +1486,14 @@ class AppRepository(
                 put("customCategories", JSONArray().apply {
                     settings.customCategories.forEach { put(it) }
                 })
+                put("divisaDiscountEnabled", settings.divisaDiscountEnabled)
+                put("divisaDiscountValue", settings.divisaDiscountValue)
+                put("divisaDiscountIsPercent", settings.divisaDiscountIsPercent)
+                put("divisaDiscountApplyMode", settings.divisaDiscountApplyMode.name)
+                put("divisaDiscountMethods", settings.divisaDiscountMethods.name)
+                put("freeDeliveryEnabled", settings.freeDeliveryEnabled)
+                put("freeDeliveryMinUsd", settings.freeDeliveryMinUsd)
+                put("standardDeliveryCostUsd", settings.standardDeliveryCostUsd)
             })
 
             put("products", JSONArray().apply {
@@ -1588,6 +1640,26 @@ class AppRepository(
                         put("isUsd", e.isUsd)
                         put("category", e.category)
                         put("paymentMethod", e.paymentMethod)
+                        put("originalAmount", e.originalAmount)
+                        put("currency", e.currency)
+                        put("usdtRateUsed", e.usdtRateUsed)
+                        put("realUsdtAmount", e.realUsdtAmount)
+                    })
+                }
+            })
+
+            val p2pExchanges = cashDao.getP2PExchangesOnce()
+            put("p2pExchanges", JSONArray().apply {
+                p2pExchanges.forEach { ex ->
+                    put(JSONObject().apply {
+                        put("shiftId", ex.shiftId)
+                        put("timestamp", ex.timestamp)
+                        put("amountBs", ex.amountBs)
+                        put("binanceRateUsed", ex.binanceRateUsed)
+                        put("referenceUsdtRate", ex.referenceUsdtRate)
+                        put("usdtReceived", ex.usdtReceived)
+                        put("exchangeAdjustmentUsdt", ex.exchangeAdjustmentUsdt)
+                        put("notes", ex.notes)
                     })
                 }
             })
@@ -1649,6 +1721,8 @@ class AppRepository(
                         rif = sObj.optString("rif", currentSettings.rif),
                         address = sObj.optString("address", currentSettings.address),
                         phone = sObj.optString("phone", currentSettings.phone),
+                        email = sObj.optString("email", currentSettings.email)
+                            .ifBlank { StoreSettings.DEFAULT_EMAIL },
                         thankYouMessage = sObj.optString("thankYouMessage", currentSettings.thankYouMessage),
                         fiadoHookMessage = sObj.optString("fiadoHookMessage", currentSettings.fiadoHookMessage)
                             .ifBlank { StoreSettings.DEFAULT_FIADO_HOOK_MESSAGE },
@@ -1666,7 +1740,23 @@ class AppRepository(
                                     cArr.optString(i).trim().takeIf { it.isNotEmpty() }
                                 }.distinctBy { it.lowercase() }.ifEmpty { currentSettings.customCategories }
                             } else currentSettings.customCategories
-                        }
+                        },
+                        divisaDiscountEnabled = sObj.optBoolean("divisaDiscountEnabled", currentSettings.divisaDiscountEnabled),
+                        divisaDiscountValue = sObj.optDouble("divisaDiscountValue", currentSettings.divisaDiscountValue),
+                        divisaDiscountIsPercent = sObj.optBoolean("divisaDiscountIsPercent", currentSettings.divisaDiscountIsPercent),
+                        divisaDiscountApplyMode = runCatching {
+                            DivisaDiscountApplyMode.valueOf(
+                                sObj.optString("divisaDiscountApplyMode", currentSettings.divisaDiscountApplyMode.name)
+                            )
+                        }.getOrDefault(currentSettings.divisaDiscountApplyMode),
+                        divisaDiscountMethods = runCatching {
+                            DivisaDiscountMethods.valueOf(
+                                sObj.optString("divisaDiscountMethods", currentSettings.divisaDiscountMethods.name)
+                            )
+                        }.getOrDefault(currentSettings.divisaDiscountMethods),
+                        freeDeliveryEnabled = sObj.optBoolean("freeDeliveryEnabled", currentSettings.freeDeliveryEnabled),
+                        freeDeliveryMinUsd = sObj.optDouble("freeDeliveryMinUsd", currentSettings.freeDeliveryMinUsd),
+                        standardDeliveryCostUsd = sObj.optDouble("standardDeliveryCostUsd", currentSettings.standardDeliveryCostUsd)
                     )
                 )
             }
@@ -1682,6 +1772,7 @@ class AppRepository(
                 productDao.deleteAllVariants()
                 productDao.deleteAllProducts()
                 cashDao.deleteAllExpenses()
+                cashDao.deleteAllP2PExchanges()
                 cashDao.deleteAllShifts()
                 quoteDao.deleteAllQuotes()
 
@@ -1849,16 +1940,40 @@ class AppRepository(
                 val exArr = root.optJSONArray("expenses") ?: JSONArray()
                 for (i in 0 until exArr.length()) {
                     val o = exArr.getJSONObject(i)
+                    val isUsd = o.optBoolean("isUsd", true)
+                    val amtUsd = o.optDouble("amountUsd", 0.0)
+                    val amtBs = o.optDouble("amountBs", 0.0)
                     cashDao.insertExpense(
                         CashExpenseEntity(
                             shiftId = lastShiftId,
                             timestamp = o.optLong("timestamp", System.currentTimeMillis()),
                             description = o.getString("description"),
-                            amountUsd = o.optDouble("amountUsd", 0.0),
-                            amountBs = o.optDouble("amountBs", 0.0),
-                            isUsd = o.optBoolean("isUsd", true),
+                            amountUsd = amtUsd,
+                            amountBs = amtBs,
+                            isUsd = isUsd,
                             category = o.optString("category", ExpenseCategories.OTROS),
-                            paymentMethod = o.optString("paymentMethod", if (o.optBoolean("isUsd", true)) ExpensePaymentMethods.EFECTIVO_USD else ExpensePaymentMethods.EFECTIVO_BS)
+                            paymentMethod = o.optString("paymentMethod", if (isUsd) ExpensePaymentMethods.EFECTIVO_USD else ExpensePaymentMethods.EFECTIVO_BS),
+                            originalAmount = o.optDouble("originalAmount", if (isUsd) amtUsd else amtBs),
+                            currency = o.optString("currency", if (isUsd) "USDT" else "BS"),
+                            usdtRateUsed = o.optDouble("usdtRateUsed", 0.0),
+                            realUsdtAmount = o.optDouble("realUsdtAmount", amtUsd)
+                        )
+                    )
+                }
+
+                val p2pArr = root.optJSONArray("p2pExchanges") ?: JSONArray()
+                for (i in 0 until p2pArr.length()) {
+                    val o = p2pArr.getJSONObject(i)
+                    cashDao.insertP2PExchange(
+                        P2PExchangeEntity(
+                            shiftId = lastShiftId,
+                            timestamp = o.optLong("timestamp", System.currentTimeMillis()),
+                            amountBs = o.optDouble("amountBs", 0.0),
+                            binanceRateUsed = o.optDouble("binanceRateUsed", 0.0),
+                            referenceUsdtRate = o.optDouble("referenceUsdtRate", 0.0),
+                            usdtReceived = o.optDouble("usdtReceived", 0.0),
+                            exchangeAdjustmentUsdt = o.optDouble("exchangeAdjustmentUsdt", 0.0),
+                            notes = o.optString("notes", "")
                         )
                     )
                 }

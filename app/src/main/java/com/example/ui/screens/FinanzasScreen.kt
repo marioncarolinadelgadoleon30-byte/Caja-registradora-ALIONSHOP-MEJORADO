@@ -21,9 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CurrencyExchange
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.TrendingUp
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -52,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.CashExpenseEntity
 import com.example.data.ColorVariantEntity
 import com.example.data.ExpenseCategories
+import com.example.data.InvoiceReceiptHelper
 import com.example.data.MonthlyDashboard
 import com.example.data.ProductEntity
 import com.example.data.ProductWithVariants
@@ -59,6 +62,7 @@ import com.example.data.ProfitMarginEvaluator
 import com.example.data.ProfitMarginLevel
 import com.example.data.ShiftSummary
 import com.example.data.StoreSettings
+import kotlin.math.abs
 import com.example.ui.components.MarginHealthBadge
 import com.example.ui.components.MarginScaleBar
 import com.example.ui.components.SectionCard
@@ -87,6 +91,7 @@ fun FinanzasScreen(
     expenses: List<CashExpenseEntity>,
     onAddExpense: (description: String, amount: Double, isUsd: Boolean, category: String, paymentMethod: String, timestamp: Long) -> Unit,
     onDeleteExpense: (CashExpenseEntity) -> Unit,
+    onRecordP2PExchange: (amountBs: Double, binanceRateUsed: Double, notes: String) -> Unit = { _, _, _ -> },
     onGoToCashConfig: () -> Unit,
     products: List<ProductWithVariants> = emptyList(),
     onSaveProduct: ((ProductEntity, List<ColorVariantEntity>) -> Unit)? = null,
@@ -95,11 +100,11 @@ fun FinanzasScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val activeRate = settings.rateFor(settings.defaultRateType)
+    val usdtRate = if (settings.binanceRate > 0.0) settings.binanceRate else settings.bcvRate.coerceAtLeast(1.0)
     val capitalInvestedUsd = remember(products) {
-        products.sumOf { it.product.costUsd * it.totalStockDecimal.coerceAtLeast(0.0) }
+        InvoiceReceiptHelper.round2(products.sumOf { it.product.costUsd * it.totalStockDecimal.coerceAtLeast(0.0) })
     }
-    val capitalInvestedBsBcv = capitalInvestedUsd * settings.bcvRate
+    val capitalInvestedBsUsdt = InvoiceReceiptHelper.round2(capitalInvestedUsd * usdtRate)
     val stockedProductsCount = remember(products) {
         products.count { it.totalStockDecimal > 0.001 }
     }
@@ -115,6 +120,7 @@ fun FinanzasScreen(
     val primaryMarginStyle = marginVisualStyle(primaryMarginLevel)
 
     var showExpenseDialog by remember { mutableStateOf(false) }
+    var showP2PDialog by remember { mutableStateOf(false) }
     var selectedCategoryFilter by remember { mutableStateOf("TODOS") }
     var productMarginFilter by remember { mutableStateOf<ProfitMarginLevel?>(null) }
     var editingProduct by remember { mutableStateOf<ProductWithVariants?>(null) }
@@ -154,7 +160,7 @@ fun FinanzasScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Tus Números del Mes", style = MaterialTheme.typography.headlineMedium, color = DeepGraphite)
                 Text(
-                    "Resumen bimonetario actualizado en vivo",
+                    "Contabilidad interna en USDT (Tasa Binance ${Formatters.rate(usdtRate)})",
                     fontFamily = ChakraPetchFamily,
                     fontSize = 11.sp,
                     color = StoneGray
@@ -191,9 +197,15 @@ fun FinanzasScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("VENTAS DEL MES", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = StoneGray)
-                    Text(Formatters.usd(dashboard.totalSalesUsd), fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 24.sp, color = SurfaceCream)
-                    Text(Formatters.bs(dashboard.totalSalesBs), fontFamily = FredokaFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = ChampagneBronze)
+                    Text("VENTAS DEL MES (BASE USDT)", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = StoneGray)
+                    Text("${Formatters.usd(dashboard.totalSalesUsd)} USDT", fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 23.sp, color = SurfaceCream)
+                    Text(
+                        "${Formatters.bs(dashboard.totalSalesBs)} · Ref. USDT actual",
+                        fontFamily = FredokaFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = ChampagneBronze
+                    )
                 }
                 Surface(color = ChampagneBronze.copy(alpha = 0.16f), shape = RoundedCornerShape(12.dp)) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -319,14 +331,14 @@ fun FinanzasScreen(
                         color = DeepGraphite
                     )
                     Text(
-                        Formatters.bs(capitalInvestedBsBcv),
+                        Formatters.bs(capitalInvestedBsUsdt),
                         fontFamily = FredokaFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
                         color = ChampagneBronze
                     )
                     Text(
-                        "Tasa BCV · $stockedProductsCount en stock",
+                        "Tasa USDT · $stockedProductsCount en stock",
                         fontFamily = ChakraPetchFamily,
                         fontSize = 9.sp,
                         color = StoneGray
@@ -353,6 +365,16 @@ fun FinanzasScreen(
                     )
                     Text("Costo: -${Formatters.usd(dashboard.totalCostUsd)}", fontFamily = FredokaFamily, fontWeight = FontWeight.Medium, fontSize = 10.sp, color = StoneGray)
                     Text("Gastos: -${Formatters.usd(dashboard.totalExpensesUsd)}", fontFamily = FredokaFamily, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, color = WarmTerracotta)
+                    if (abs(dashboard.p2pAdjustmentUsd) > 0.004) {
+                        val adjSign = if (dashboard.p2pAdjustmentUsd > 0) "+" else "-"
+                        Text(
+                            "Ajuste P2P: $adjSign${Formatters.usd(abs(dashboard.p2pAdjustmentUsd))}",
+                            fontFamily = FredokaFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                            color = if (dashboard.p2pAdjustmentUsd > 0) SageSuccess else WarmTerracotta
+                        )
+                    }
                     if (dashboard.totalRefundsUsd > 0.009 || dashboard.refundsCount > 0) {
                         Text(
                             "Reembolsos (${dashboard.refundsCount}): -${Formatters.usd(dashboard.totalRefundsUsd)}",
@@ -374,8 +396,14 @@ fun FinanzasScreen(
             ) {
                 Column {
                     Text("TOTAL FIADO POR COBRAR", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = WarmTerracotta)
-                    Text(Formatters.usd(dashboard.totalFiadoPendingUsd), fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = WarmTerracotta)
-                    Text(Formatters.bs(dashboard.totalFiadoPendingUsd * activeRate), fontFamily = FredokaFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = WarmTerracotta.copy(alpha = 0.85f))
+                    Text("${Formatters.usd(dashboard.totalFiadoPendingUsd)} USDT", fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 21.sp, color = WarmTerracotta)
+                    Text(
+                        "${Formatters.bs(InvoiceReceiptHelper.round2(dashboard.totalFiadoPendingUsd * usdtRate))} · Tasa USDT",
+                        fontFamily = FredokaFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
+                        color = WarmTerracotta.copy(alpha = 0.85f)
+                    )
                 }
                 Surface(color = SurfaceCream, shape = RoundedCornerShape(12.dp)) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -582,30 +610,167 @@ fun FinanzasScreen(
                 if (shift == null) {
                     Text("No hay un turno abierto. Ve a \"Más\" para abrir o cerrar caja.", style = MaterialTheme.typography.bodyMedium, color = StoneGray)
                 } else {
-                    val shiftExpenses = expenses.filter { it.shiftId == shift.id }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Ventas del turno (${shiftSummary.shiftSalesCount})", fontFamily = FredokaFamily, fontSize = 13.sp)
-                        Text("${Formatters.usd(shiftSummary.shiftTotalSalesUsd)} / ${Formatters.bs(shiftSummary.shiftTotalSalesBs)}", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    val shiftExpenses = expenses.filter { it.shiftId == shift.id || it.timestamp >= shift.openedAt }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Ventas del turno (${shiftSummary.shiftSalesCount})", fontFamily = FredokaFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Text(
+                                "${Formatters.usd(shiftSummary.shiftTotalSalesUsd)} USDT",
+                                fontFamily = ChakraPetchFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = DeepGraphite
+                            )
+                        }
+                        Text(
+                            text = "Cobrado: ${Formatters.usd(shiftSummary.collectedDivisasUsd)} USD + ${Formatters.bs(shiftSummary.collectedBs)} (${Formatters.usdt(shiftSummary.collectedBsUsdt)})",
+                            fontFamily = ChakraPetchFamily,
+                            fontSize = 10.sp,
+                            color = StoneGray
+                        )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Gastos/Salidas (${shiftExpenses.size})", fontFamily = FredokaFamily, fontSize = 13.sp, color = WarmTerracotta)
-                        Text("-${Formatters.usd(shiftSummary.expensesUsd)} / -${Formatters.bs(shiftSummary.expensesBs)}", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = WarmTerracotta)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Gastos / Salidas (${shiftExpenses.size})", fontFamily = FredokaFamily, fontSize = 13.sp, color = WarmTerracotta)
+                            Text(
+                                "-${Formatters.usdt(shiftSummary.expensesUsd)}",
+                                fontFamily = ChakraPetchFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = WarmTerracotta
+                            )
+                        }
+                        val expenseSplitParts = buildList {
+                            if (shiftSummary.expensesFromBs > 0.009) add("Banco Bs.: -${Formatters.bs(shiftSummary.expensesFromBs)}")
+                            if (shiftSummary.expensesFromDivisasUsdt > 0.009) add("Divisas: -${Formatters.usdt(shiftSummary.expensesFromDivisasUsdt)}")
+                        }
+                        if (expenseSplitParts.isNotEmpty()) {
+                            Text(
+                                text = expenseSplitParts.joinToString(" · "),
+                                fontFamily = ChakraPetchFamily,
+                                fontSize = 10.sp,
+                                color = StoneGray
+                            )
+                        }
                     }
+
                     if (shiftSummary.refundsCount > 0 || shiftSummary.refundsUsd > 0.009) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Reembolsos (${shiftSummary.refundsCount})", fontFamily = FredokaFamily, fontSize = 13.sp, color = WarmTerracotta)
-                            Text("-${Formatters.usd(shiftSummary.refundsUsd)} / -${Formatters.bs(shiftSummary.refundsBs)}", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = WarmTerracotta)
+                            Text("-${Formatters.usdt(shiftSummary.refundsUsd)}", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, color = WarmTerracotta)
                         }
                     }
-                    Surface(color = BronzeTint, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(modifier = Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Efectivo esperado:", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = StoneGray)
-                            Text("${Formatters.usd(shiftSummary.expectedCashUsd)} · ${Formatters.bs(shiftSummary.expectedCashBs)}", fontFamily = FredokaFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = DeepGraphite)
+
+                    // Highlighted Bank Bs. available for P2P exchange
+                    Surface(
+                        color = BronzeTint,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ChampagneBronze.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(11.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "SALDO DISPONIBLE EN BANCO (BS.)",
+                                        fontFamily = ChakraPetchFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.5.sp,
+                                        color = StoneGray
+                                    )
+                                    Text(
+                                        Formatters.bs(shiftSummary.bankAvailableBs),
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 17.sp,
+                                        color = DeepGraphite
+                                    )
+                                }
+                                Text(
+                                    "= ${Formatters.usdt(shiftSummary.bankAvailableUsdt)}",
+                                    fontFamily = ChakraPetchFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = ChampagneBronze
+                                )
+                            }
+                            if (shiftSummary.p2pBsTransferred > 0.009) {
+                                Text(
+                                    text = "Pasado a Binance: -${Formatters.bs(shiftSummary.p2pBsTransferred)} (+${Formatters.usdt(shiftSummary.p2pUsdtReceived)})",
+                                    fontFamily = ChakraPetchFamily,
+                                    fontSize = 9.5.sp,
+                                    color = SageSuccess
+                                )
+                            }
+                        }
+                    }
+
+                    // Final highlighted real USDT cash register total matching Binance
+                    Surface(
+                        color = DeepGraphite,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Total Real en Caja (Base Binance)",
+                                    fontFamily = ChakraPetchFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = ChampagneBronze
+                                )
+                                Text(
+                                    "Divisas/Binance: ${Formatters.usdt(shiftSummary.divisasAvailableUsdt)}",
+                                    fontFamily = ChakraPetchFamily,
+                                    fontSize = 9.sp,
+                                    color = StoneGray
+                                )
+                            }
+                            Text(
+                                "${Formatters.usd(shiftSummary.totalRealCashUsdt)} USDT",
+                                fontFamily = FredokaFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                color = SurfaceCream,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { showP2PDialog = true },
+                        enabled = shift != null,
+                        colors = ButtonDefaults.buttonColors(containerColor = ChampagneBronze, contentColor = DeepGraphite),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1.2f).height(48.dp).testTag("finanzas_p2p_exchange_button")
+                    ) {
+                        Icon(Icons.Outlined.CurrencyExchange, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "PASAR BS. A BINANCE",
+                            fontFamily = ChakraPetchFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.5.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                     OutlinedButton(
                         onClick = {
                             val msg = ShareUtils.buildShiftCloseWhatsAppText(shiftSummary, settings)
@@ -613,21 +778,30 @@ fun FinanzasScreen(
                         },
                         enabled = shift != null,
                         border = BorderStroke(1.dp, SageSuccess),
-                        modifier = Modifier.weight(1f).testTag("finanzas_share_cuadre_wa")
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(0.95f).height(48.dp).testTag("finanzas_share_cuadre_wa")
                     ) {
-                        Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, tint = SageSuccess, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("CUADRE WA", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = SageSuccess)
+                        Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, tint = SageSuccess, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "CUADRE WA",
+                            fontFamily = ChakraPetchFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            color = SageSuccess,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
-                    Button(
-                        onClick = onGoToCashConfig,
-                        colors = ButtonDefaults.buttonColors(containerColor = DeepGraphite),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("GESTIONAR CAJA", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                    }
+                }
+                Button(
+                    onClick = onGoToCashConfig,
+                    colors = ButtonDefaults.buttonColors(containerColor = DeepGraphite),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("GESTIONAR CAJA", fontFamily = ChakraPetchFamily, fontWeight = FontWeight.Bold, fontSize = 10.5.sp)
                 }
             }
         }
@@ -647,7 +821,7 @@ fun FinanzasScreen(
                         color = DeepGraphite
                     )
                     Text(
-                        text = "-${Formatters.usd(filteredExpenses.sumOf { it.amountUsd })}",
+                        text = "-${Formatters.usdt(filteredExpenses.sumOf { it.effectiveRealUsdt(usdtRate) })}",
                         fontFamily = FredokaFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
@@ -724,28 +898,47 @@ fun FinanzasScreen(
                                     fontSize = 14.sp,
                                     color = DeepGraphite
                                 )
+                                val rateTag = if (exp.isBsExpense && exp.usdtRateUsed > 0.0) " · Tasa ${Formatters.rate(exp.usdtRateUsed)}" else ""
                                 Text(
-                                    text = exp.paymentMethod.uppercase(),
+                                    text = "${exp.paymentMethod.uppercase()}$rateTag",
                                     fontFamily = ChakraPetchFamily,
                                     fontSize = 9.sp,
                                     color = StoneGray
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "-${Formatters.usd(exp.amountUsd)}",
-                                    fontFamily = FredokaFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = WarmTerracotta
-                                )
-                                Text(
-                                    text = Formatters.bs(exp.amountBs),
-                                    fontFamily = FredokaFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 10.sp,
-                                    color = StoneGray
-                                )
+                                val realExpUsdt = exp.effectiveRealUsdt(usdtRate)
+                                if (exp.isBsExpense) {
+                                    Text(
+                                        text = "-${Formatters.bs(exp.effectiveOriginalAmount)}",
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp,
+                                        color = WarmTerracotta
+                                    )
+                                    Text(
+                                        text = Formatters.usdt(realExpUsdt),
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 10.sp,
+                                        color = StoneGray
+                                    )
+                                } else {
+                                    Text(
+                                        text = "-${Formatters.usd(exp.effectiveOriginalAmount)}",
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = WarmTerracotta
+                                    )
+                                    Text(
+                                        text = "${Formatters.usdt(realExpUsdt)} · Divisas",
+                                        fontFamily = FredokaFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 10.sp,
+                                        color = StoneGray
+                                    )
+                                }
                             }
                             IconButton(onClick = { onDeleteExpense(exp) }) {
                                 Icon(
@@ -765,8 +958,7 @@ fun FinanzasScreen(
 
     if (showExpenseDialog) {
         RegisterExpenseDialog(
-            activeRate = activeRate,
-            rateLabel = settings.defaultRateType.label,
+            usdtRate = usdtRate,
             onDismiss = { showExpenseDialog = false },
             onSave = { desc, amt, isUsd, category, paymentMethod, timestamp ->
                 onAddExpense(desc, amt, isUsd, category, paymentMethod, timestamp)
@@ -775,11 +967,23 @@ fun FinanzasScreen(
         )
     }
 
+    if (showP2PDialog) {
+        TransferBsToBinanceDialog(
+            availableBankBs = shiftSummary.bankAvailableBs,
+            currentUsdtRate = usdtRate,
+            onDismiss = { showP2PDialog = false },
+            onConfirm = { amountBs, binanceRateUsed, notes ->
+                onRecordP2PExchange(amountBs, binanceRateUsed, notes)
+                showP2PDialog = false
+            }
+        )
+    }
+
     if (editingProduct != null && onSaveProduct != null) {
         ProductEditorDialog(
             initial = editingProduct,
             categories = settings.customCategories,
-            activeRate = activeRate,
+            activeRate = usdtRate,
             onAddCategory = { onAddCategory?.invoke(it) },
             onMessage = { onMessage?.invoke(it) },
             onDismiss = { editingProduct = null },

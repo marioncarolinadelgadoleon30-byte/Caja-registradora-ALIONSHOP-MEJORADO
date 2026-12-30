@@ -357,6 +357,10 @@ object ExpensePaymentMethods {
     const val TRANSFERENCIA = "Transferencia"
 
     val ALL = listOf(EFECTIVO_USD, EFECTIVO_BS, PAGO_MOVIL, ZELLE_BINANCE, TRANSFERENCIA)
+    val DIVISAS = listOf(ZELLE_BINANCE, EFECTIVO_USD)
+    val BOLIVARES = listOf(PAGO_MOVIL, TRANSFERENCIA, EFECTIVO_BS)
+
+    fun isBsMethod(method: String): Boolean = method in BOLIVARES
 }
 
 data class QuickServicePreset(val name: String, val defaultPriceUsd: Double)
@@ -593,11 +597,36 @@ data class CartItem(
     val netUsd: Double get() = (grossUsd - discountUsd).coerceAtLeast(0.0)
 }
 
+enum class DivisaDiscountApplyMode(val label: String) {
+    MANUAL("Preguntar en caja"),
+    AUTO("Automático")
+}
+
+enum class DivisaDiscountMethods(val label: String) {
+    BOTH("USD y Zelle/Binance"),
+    CASH_USD_ONLY("Solo Efectivo USD"),
+    ZELLE_BINANCE_ONLY("Solo Zelle / Binance");
+
+    fun matches(method: PaymentMethod): Boolean = when (this) {
+        BOTH -> method == PaymentMethod.EFECTIVO_USD || method == PaymentMethod.ZELLE_BINANCE
+        CASH_USD_ONLY -> method == PaymentMethod.EFECTIVO_USD
+        ZELLE_BINANCE_ONLY -> method == PaymentMethod.ZELLE_BINANCE
+    }
+}
+
+data class DeliveryEvaluation(
+    val included: Boolean,
+    val isFree: Boolean,
+    val costUsd: Double,
+    val label: String
+)
+
 data class StoreSettings(
     val storeName: String = "AlionShop",
     val rif: String = "J-00000000-0",
     val address: String = "Maracaibo, Edo. Zulia, Venezuela",
     val phone: String = "04142521828",
+    val email: String = DEFAULT_EMAIL,
     val thankYouMessage: String = "¡Gracias por tu compra! Síguenos en @AlionShop y obtén 10% en tu próximo grabado láser.",
     val fiadoHookMessage: String = DEFAULT_FIADO_HOOK_MESSAGE,
     val logoUri: String = "",
@@ -610,9 +639,18 @@ data class StoreSettings(
     val demoDataSeeded: Boolean = false,
     val nextInvoiceSeq: Int = 1,
     val customCategories: List<String> = ProductCategories.ALL,
-    val deliveryZones: List<DeliveryZone> = DeliveryZone.DEFAULTS
+    val deliveryZones: List<DeliveryZone> = DeliveryZone.DEFAULTS,
+    val freeDeliveryEnabled: Boolean = false,
+    val freeDeliveryMinUsd: Double = 100.0,
+    val standardDeliveryCostUsd: Double = 0.0,
+    val divisaDiscountEnabled: Boolean = false,
+    val divisaDiscountValue: Double = 0.0,
+    val divisaDiscountIsPercent: Boolean = true,
+    val divisaDiscountApplyMode: DivisaDiscountApplyMode = DivisaDiscountApplyMode.MANUAL,
+    val divisaDiscountMethods: DivisaDiscountMethods = DivisaDiscountMethods.BOTH
 ) {
     companion object {
+        const val DEFAULT_EMAIL = "contacto@alionshop.com"
         const val DEFAULT_FIADO_HOOK_MESSAGE =
             "¡Gracias por tu confianza en AlionShop! ✨ Recuerda que puedes abonar o cancelar tu saldo pendiente fácilmente por Pago Móvil, Zelle, Binance o efectivo cuando gustes para mantener tu crédito activo y seguir disfrutando de nuestros estrenos. 🛍️💛"
     }
@@ -620,6 +658,51 @@ data class StoreSettings(
     fun rateFor(type: RateType): Double = when (type) {
         RateType.BCV -> if (bcvRate > 0) bcvRate else 52.0
         RateType.BINANCE -> if (binanceRate > 0) binanceRate else 56.5
+    }
+
+    fun matchesDivisaPaymentMethod(method: PaymentMethod): Boolean =
+        divisaDiscountMethods.matches(method)
+
+    fun computeDivisaDiscountUsd(subtotalUsd: Double, productDivisaSavingsUsd: Double): Double {
+        if (!divisaDiscountEnabled || subtotalUsd <= 0.009) return 0.0
+        val raw = if (divisaDiscountValue > 0.009) {
+            if (divisaDiscountIsPercent) {
+                subtotalUsd * (divisaDiscountValue / 100.0)
+            } else {
+                divisaDiscountValue
+            }
+        } else {
+            productDivisaSavingsUsd
+        }
+        return raw.coerceIn(0.0, subtotalUsd)
+    }
+
+    fun formatFreeDeliveryMin(): String =
+        if (freeDeliveryMinUsd % 1.0 == 0.0) freeDeliveryMinUsd.toInt().toString()
+        else String.format(java.util.Locale.US, "%.2f", freeDeliveryMinUsd)
+
+    fun evaluateDelivery(includeDelivery: Boolean, subtotalUsd: Double): DeliveryEvaluation {
+        if (!includeDelivery) return DeliveryEvaluation(false, false, 0.0, "")
+        val safeSubtotal = InvoiceReceiptHelper.round2(subtotalUsd.coerceAtLeast(0.0))
+        val qualifiesFree = freeDeliveryEnabled &&
+            freeDeliveryMinUsd > 0.0 &&
+            safeSubtotal + 0.0001 >= freeDeliveryMinUsd
+        return if (qualifiesFree) {
+            DeliveryEvaluation(
+                included = true,
+                isFree = true,
+                costUsd = 0.0,
+                label = "Delivery (Gratis +$${formatFreeDeliveryMin()})"
+            )
+        } else {
+            val stdCost = InvoiceReceiptHelper.round2(standardDeliveryCostUsd.coerceAtLeast(0.0))
+            DeliveryEvaluation(
+                included = true,
+                isFree = stdCost <= 0.009,
+                costUsd = stdCost,
+                label = if (stdCost <= 0.009) "Delivery (Gratis)" else "Delivery"
+            )
+        }
     }
 }
 
@@ -730,21 +813,63 @@ data class InvoiceWithItems(
 }
 
 data class InvoiceReceiptPricing(
+    val isBsOnlyPayment: Boolean,
+    val isMixedPayment: Boolean = false,
     val bcvRate: Double,
+    val binanceRate: Double,
+    val productItems: List<InvoiceItemEntity>,
+    val deliveryItem: InvoiceItemEntity?,
+    val productsSubtotalUsd: Double,
+    val productsSubtotalBs: Double,
+    val deliveryCostUsd: Double,
+    val deliveryCostBs: Double,
     val totalBsAtBcv: Double,
+    val totalBsForBsPayment: Double,
     val hasDivisaDiscount: Boolean,
     val referenceUsd: Double,
     val divisaDiscountUsd: Double,
     val finalTotalUsd: Double
-)
+) {
+    val hasDeliveryLine: Boolean get() = deliveryItem != null
+    val deliveryLabel: String get() = deliveryItem?.productName ?: "Delivery"
+    val isFreeDelivery: Boolean get() = deliveryItem != null && deliveryCostUsd <= 0.009
+    val totalUsdAtBcvForBsPayment: Double
+        get() = if (bcvRate > 0.0) InvoiceReceiptHelper.round2(totalBsForBsPayment / bcvRate) else 0.0
+
+    fun itemUnitBs(unitPriceUsd: Double): Double =
+        InvoiceReceiptHelper.round2(unitPriceUsd * binanceRate)
+
+    fun itemLineBs(lineTotalUsd: Double): Double =
+        InvoiceReceiptHelper.round2(lineTotalUsd * binanceRate)
+}
 
 object InvoiceReceiptHelper {
+    const val DELIVERY_MARKER = "Delivery"
+
+    fun isDeliveryItem(item: InvoiceItemEntity): Boolean =
+        item.isManualService && (
+            item.colorName.equals(DELIVERY_MARKER, ignoreCase = true) ||
+                item.productName.startsWith("Delivery", ignoreCase = true)
+            )
+
     /**
-     * Computes BCV-only display amounts and visual/commercial divisa discount for receipts.
+     * Exact 2-decimal HALF_UP rounding to prevent floating-point 0.01 drift.
+     */
+    fun round2(value: Double): Double {
+        if (value.isNaN() || value.isInfinite()) return 0.0
+        return java.math.BigDecimal.valueOf(value)
+            .setScale(2, java.math.RoundingMode.HALF_UP)
+            .toDouble()
+    }
+
+    /**
+     * Computes exact 2-decimal receipt display amounts for Bs-only vs Divisa/Mixed sales.
      * NEVER alters `invoice.totalUsd` stored in DB / cash register.
-     * - 100% Bs payment -> hides divisa discount line.
-     * - 100% divisa (Efectivo USD / Zelle / Binance) -> shows commercial discount on full totalUsd.
-     * - Mixed payment -> shows commercial discount ONLY on the divisa fraction paid.
+     * - Pure Bs payment (Efectivo Bs., Pago Móvil, Punto / Tarjeta) -> hides USD, rates, and divisa discount;
+     *   uses round2(priceUsd * binanceRate) for line items, subtotal, delivery, and TOTAL BS.
+     * - Pure Divisa payment (Efectivo USD, Zelle / Binance) -> shows exact referenceUsd,
+     *   divisaDiscountUsd = round2(referenceUsd - finalTotalUsd), TOTAL USD, and TOTAL BS. (BCV).
+     * - Mixed payment -> applies commercial divisa discount ONLY to the divisa fraction paid.
      */
     fun compute(
         invoice: InvoiceWithItems,
@@ -763,23 +888,75 @@ object InvoiceReceiptHelper {
             fallbackBinanceRate > 0.0 -> fallbackBinanceRate
             else -> bcvRate
         }
-        val totalBsAtBcv = inv.totalUsd * bcvRate
-        val divisaPaidUsd = invoice.payments
-            .filter { it.method == PaymentMethod.EFECTIVO_USD || it.method == PaymentMethod.ZELLE_BINANCE }
-            .sumOf { it.amountUsdEquivalent }
-            .coerceIn(0.0, inv.totalUsd)
-        val hasGap = binanceRate > bcvRate + 0.05 && bcvRate > 0.0
-        val divisaDiscountUsd = if (hasGap && divisaPaidUsd > 0.009) {
-            divisaPaidUsd * ((binanceRate / bcvRate) - 1.0)
+        val deliveryItem = invoice.items.firstOrNull { isDeliveryItem(it) }
+        val productItems = invoice.items.filterNot { isDeliveryItem(it) }
+
+        val productsSubtotalUsd = round2(
+            productItems.sumOf {
+                round2((it.unitPriceUsd * it.quantity - it.itemDiscountUsd).coerceAtLeast(0.0))
+            }
+        )
+        val productsSubtotalBs = round2(
+            productItems.sumOf {
+                val lineUsd = round2((it.unitPriceUsd * it.quantity - it.itemDiscountUsd).coerceAtLeast(0.0))
+                round2(lineUsd * binanceRate)
+            }
+        )
+        val deliveryCostUsd = round2(
+            deliveryItem?.let { (it.unitPriceUsd * it.quantity - it.itemDiscountUsd).coerceAtLeast(0.0) } ?: 0.0
+        )
+        val deliveryCostBs = if (deliveryCostUsd <= 0.009) 0.0 else round2(deliveryCostUsd * binanceRate)
+
+        val isMixedPayment = invoice.payments.size > 1
+        val isBsOnlyPayment = !isMixedPayment &&
+            invoice.payments.isNotEmpty() &&
+            invoice.payments.all { !it.method.isUsd && !it.method.isCredit }
+        val finalTotalUsd = round2(inv.totalUsd)
+        val totalBsAtBcv = round2(finalTotalUsd * bcvRate)
+        val computedTotalBs = round2(finalTotalUsd * binanceRate)
+        val bsPaidSum = if (isBsOnlyPayment) {
+            round2(invoice.payments.sumOf { it.amountOriginal })
         } else 0.0
-        val hasDiscount = divisaDiscountUsd > 0.009
+        val totalBsForBsPayment = if (isBsOnlyPayment && bsPaidSum > 0.009) bsPaidSum else computedTotalBs
+
+        val divisaPaidUsd = round2(
+            invoice.payments
+                .filter { it.method == PaymentMethod.EFECTIVO_USD || it.method == PaymentMethod.ZELLE_BINANCE }
+                .sumOf { it.amountUsdEquivalent }
+                .coerceIn(0.0, finalTotalUsd)
+        )
+        val hasGap = binanceRate > bcvRate + 0.05 && bcvRate > 0.0
+        val isFullDivisa = divisaPaidUsd >= finalTotalUsd - 0.009 && finalTotalUsd > 0.009
+
+        val referenceUsd: Double
+        val divisaDiscountUsd: Double
+        if (!isBsOnlyPayment && !isMixedPayment && hasGap && divisaPaidUsd > 0.009 && isFullDivisa) {
+            val ref = round2((finalTotalUsd * binanceRate) / bcvRate)
+            val disc = round2((ref - finalTotalUsd).coerceAtLeast(0.0))
+            referenceUsd = round2(finalTotalUsd + disc)
+            divisaDiscountUsd = disc
+        } else {
+            referenceUsd = finalTotalUsd
+            divisaDiscountUsd = 0.0
+        }
+        val hasDiscount = !isBsOnlyPayment && !isMixedPayment && divisaDiscountUsd > 0.009
         return InvoiceReceiptPricing(
+            isBsOnlyPayment = isBsOnlyPayment,
+            isMixedPayment = isMixedPayment,
             bcvRate = bcvRate,
+            binanceRate = binanceRate,
+            productItems = productItems,
+            deliveryItem = deliveryItem,
+            productsSubtotalUsd = productsSubtotalUsd,
+            productsSubtotalBs = productsSubtotalBs,
+            deliveryCostUsd = deliveryCostUsd,
+            deliveryCostBs = deliveryCostBs,
             totalBsAtBcv = totalBsAtBcv,
+            totalBsForBsPayment = totalBsForBsPayment,
             hasDivisaDiscount = hasDiscount,
-            referenceUsd = if (hasDiscount) inv.totalUsd + divisaDiscountUsd else inv.totalUsd,
+            referenceUsd = referenceUsd,
             divisaDiscountUsd = divisaDiscountUsd,
-            finalTotalUsd = inv.totalUsd
+            finalTotalUsd = finalTotalUsd
         )
     }
 }
@@ -954,11 +1131,65 @@ object ProfitMarginEvaluator {
     }
 }
 
+object UsdtAccountingHelper {
+    fun usdtRateForInvoice(invoice: InvoiceEntity, fallbackBinanceRate: Double): Double {
+        return when {
+            invoice.binanceRateUsed > 0.0 -> invoice.binanceRateUsed
+            fallbackBinanceRate > 0.0 -> fallbackBinanceRate
+            invoice.rateValue > 0.0 -> invoice.rateValue
+            else -> 52.0
+        }
+    }
+
+    /**
+     * Real USDT value of a sale for internal accounting (ALWAYS Binance USDT rate, NEVER BCV).
+     */
+    fun realSaleUsdt(iwi: InvoiceWithItems, fallbackBinanceRate: Double): Double {
+        val inv = iwi.invoice
+        val usdtRate = usdtRateForInvoice(inv, fallbackBinanceRate)
+        if (iwi.payments.isEmpty()) {
+            val base = if (inv.totalBs > 0.0 && inv.rateType != RateType.BINANCE.name && inv.totalUsd > 0.0) {
+                inv.totalBs / usdtRate
+            } else inv.totalUsd
+            return InvoiceReceiptHelper.round2(base.coerceAtLeast(0.0))
+        }
+        val paymentsUsdt = iwi.payments.sumOf { p ->
+            when {
+                p.method.isUsd -> InvoiceReceiptHelper.round2(p.amountOriginal)
+                p.method.isCredit -> InvoiceReceiptHelper.round2(p.amountUsdEquivalent)
+                else -> InvoiceReceiptHelper.round2(p.amountOriginal / usdtRate)
+            }
+        }
+        val changeBsUsdt = if (usdtRate > 0.0) InvoiceReceiptHelper.round2(inv.changeBs / usdtRate) else 0.0
+        val changeUsdt = InvoiceReceiptHelper.round2(inv.changeUsd + changeBsUsdt)
+        return InvoiceReceiptHelper.round2((paymentsUsdt - changeUsdt).coerceAtLeast(0.0))
+    }
+
+    fun realRefundUsdt(rw: RefundWithItems, invoiceBinanceRate: Double, fallbackBinanceRate: Double): Double {
+        val r = rw.refund
+        val usdtRate = when {
+            invoiceBinanceRate > 0.0 -> invoiceBinanceRate
+            fallbackBinanceRate > 0.0 -> fallbackBinanceRate
+            r.rateValue > 0.0 -> r.rateValue
+            else -> 52.0
+        }
+        return if (rw.method.isUsd || rw.method.isCredit) {
+            InvoiceReceiptHelper.round2(r.amountUsd)
+        } else {
+            InvoiceReceiptHelper.round2((r.amountBs / usdtRate).coerceAtLeast(0.0))
+        }
+    }
+
+    fun realExpenseUsdt(exp: CashExpenseEntity, fallbackBinanceRate: Double): Double =
+        exp.effectiveRealUsdt(fallbackBinanceRate)
+}
+
 data class MonthlyDashboard(
     val totalSalesUsd: Double = 0.0,
     val totalSalesBs: Double = 0.0,
     val totalCostUsd: Double = 0.0,
     val totalExpensesUsd: Double = 0.0,
+    val p2pAdjustmentUsd: Double = 0.0,
     val totalRefundsUsd: Double = 0.0,
     val totalRefundsBs: Double = 0.0,
     val refundsCount: Int = 0,
@@ -980,6 +1211,9 @@ data class ShiftSummary(
     val refundsBsByMethod: Map<PaymentMethod, Double> = emptyMap(),
     val expensesUsd: Double = 0.0,
     val expensesBs: Double = 0.0,
+    val expensesFromBs: Double = 0.0,
+    val expensesFromBsUsdt: Double = 0.0,
+    val expensesFromDivisasUsdt: Double = 0.0,
     val refundsUsd: Double = 0.0,
     val refundsBs: Double = 0.0,
     val refundsCount: Int = 0,
@@ -987,5 +1221,15 @@ data class ShiftSummary(
     val expectedCashBs: Double = 0.0,
     val shiftSalesCount: Int = 0,
     val shiftTotalSalesUsd: Double = 0.0,
-    val shiftTotalSalesBs: Double = 0.0
+    val shiftTotalSalesBs: Double = 0.0,
+    val collectedDivisasUsd: Double = 0.0,
+    val collectedBs: Double = 0.0,
+    val collectedBsUsdt: Double = 0.0,
+    val p2pBsTransferred: Double = 0.0,
+    val p2pUsdtReceived: Double = 0.0,
+    val p2pAdjustmentUsdt: Double = 0.0,
+    val bankAvailableBs: Double = 0.0,
+    val bankAvailableUsdt: Double = 0.0,
+    val divisasAvailableUsdt: Double = 0.0,
+    val totalRealCashUsdt: Double = 0.0
 )
