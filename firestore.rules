@@ -1,0 +1,476 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global fail-closed default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(data) {
+      return isSignedIn() && data.ownerId == request.auth.uid;
+    }
+
+    function isMember(data) {
+      return isSignedIn() && (
+        data.ownerId == request.auth.uid ||
+        (data.memberUids is list && request.auth.uid in data.memberUids)
+      );
+    }
+
+    function isValidString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidMemberUids(data) {
+      return data.memberUids is list
+        && data.memberUids.size() >= 1
+        && data.memberUids.size() <= 20
+        && data.ownerId in data.memberUids;
+    }
+
+    function isValidTimestampField(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidStoreConfig(d) {
+      return d.keys().hasAll([
+          'ownerId', 'memberUids', 'storeName', 'bcvRate', 'binanceRate',
+          'defaultRateType', 'nextInvoiceSeq', 'customCategories', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'memberUids', 'storeName', 'rif', 'address', 'phone',
+          'thankYouMessage', 'bcvRate', 'binanceRate', 'bcvSource', 'binanceSource',
+          'defaultRateType', 'nextInvoiceSeq', 'customCategories', 'deliveryZonesJson',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidNonEmptyString(d.ownerId, 128)
+        && isValidMemberUids(d)
+        && isValidNonEmptyString(d.storeName, 120)
+        && isValidOptionalString(d, 'rif', 40)
+        && isValidOptionalString(d, 'address', 240)
+        && isValidOptionalString(d, 'phone', 40)
+        && isValidOptionalString(d, 'thankYouMessage', 500)
+        && d.bcvRate is number && d.bcvRate > 0 && d.bcvRate < 1000000
+        && d.binanceRate is number && d.binanceRate > 0 && d.binanceRate < 1000000
+        && isValidOptionalString(d, 'bcvSource', 40)
+        && isValidOptionalString(d, 'binanceSource', 40)
+        && d.defaultRateType in ['BCV', 'BINANCE']
+        && d.nextInvoiceSeq is int && d.nextInvoiceSeq >= 1 && d.nextInvoiceSeq < 10000000
+        && d.customCategories is list && d.customCategories.size() >= 1 && d.customCategories.size() <= 50
+        && isValidOptionalString(d, 'deliveryZonesJson', 4000)
+        && isValidTimestampField(d.createdAt)
+        && isValidTimestampField(d.updatedAt);
+    }
+
+    function isValidProduct(d) {
+      return d.keys().hasAll([
+          'ownerId', 'memberUids', 'name', 'category', 'costUsd', 'priceUsd',
+          'minStock', 'singleStock', 'singleStockQty', 'variantsJson', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'memberUids', 'localId', 'name', 'sku', 'barcode', 'category',
+          'costUsd', 'priceUsd', 'divisaPriceUsd', 'minStock', 'notes',
+          'drawableResName', 'imageBase64', 'singleStock', 'singleStockQty',
+          'stock', 'colors', 'variantsJson', 'wholesaleMinQty', 'wholesalePriceUsd',
+          'wholesaleDiscountPct', 'allowIndividualSale', 'damaPriceUsd',
+          'caballeroPriceUsd', 'looseDamaQty', 'looseCaballeroQty', 'stockDecimal',
+          'isActive', 'createdAt', 'updatedAt'
+        ])
+        && isValidNonEmptyString(d.ownerId, 128)
+        && isValidMemberUids(d)
+        && (!('localId' in d) || d.localId == null || d.localId is int)
+        && isValidNonEmptyString(d.name, 160)
+        && isValidOptionalString(d, 'sku', 64)
+        && isValidOptionalString(d, 'barcode', 64)
+        && isValidNonEmptyString(d.category, 80)
+        && d.costUsd is number && d.costUsd >= 0 && d.costUsd < 1000000
+        && d.priceUsd is number && d.priceUsd >= 0 && d.priceUsd < 1000000
+        && (!('divisaPriceUsd' in d) || d.divisaPriceUsd == null || (d.divisaPriceUsd is number && d.divisaPriceUsd >= 0 && d.divisaPriceUsd < 1000000))
+        && d.minStock is int && d.minStock >= 0 && d.minStock < 100000
+        && isValidOptionalString(d, 'notes', 500)
+        && isValidOptionalString(d, 'drawableResName', 120)
+        && isValidOptionalString(d, 'imageBase64', 350000)
+        && d.singleStock is bool
+        && d.singleStockQty is int && d.singleStockQty >= 0 && d.singleStockQty < 1000000
+        && (!('stock' in d) || d.stock == null || (d.stock is number && d.stock >= 0 && d.stock < 1000000))
+        && (!('colors' in d) || d.colors == null || (d.colors is list && d.colors.size() <= 50))
+        && isValidString(d.variantsJson, 20000)
+        && (!('wholesaleMinQty' in d) || d.wholesaleMinQty == null || (d.wholesaleMinQty is int && d.wholesaleMinQty >= 0 && d.wholesaleMinQty < 100000))
+        && (!('wholesalePriceUsd' in d) || d.wholesalePriceUsd == null || (d.wholesalePriceUsd is number && d.wholesalePriceUsd >= 0 && d.wholesalePriceUsd < 1000000))
+        && (!('wholesaleDiscountPct' in d) || d.wholesaleDiscountPct == null || (d.wholesaleDiscountPct is number && d.wholesaleDiscountPct >= 0 && d.wholesaleDiscountPct < 100))
+        && (!('allowIndividualSale' in d) || d.allowIndividualSale == null || d.allowIndividualSale is bool)
+        && (!('damaPriceUsd' in d) || d.damaPriceUsd == null || (d.damaPriceUsd is number && d.damaPriceUsd >= 0 && d.damaPriceUsd < 1000000))
+        && (!('caballeroPriceUsd' in d) || d.caballeroPriceUsd == null || (d.caballeroPriceUsd is number && d.caballeroPriceUsd >= 0 && d.caballeroPriceUsd < 1000000))
+        && (!('looseDamaQty' in d) || d.looseDamaQty == null || (d.looseDamaQty is int && d.looseDamaQty >= 0 && d.looseDamaQty < 100000))
+        && (!('looseCaballeroQty' in d) || d.looseCaballeroQty == null || (d.looseCaballeroQty is int && d.looseCaballeroQty >= 0 && d.looseCaballeroQty < 100000))
+        && (!('stockDecimal' in d) || d.stockDecimal == null || (d.stockDecimal is number && d.stockDecimal >= 0 && d.stockDecimal < 1000000))
+        && (!('isActive' in d) || d.isActive == null || d.isActive is bool)
+        && isValidTimestampField(d.createdAt)
+        && isValidTimestampField(d.updatedAt);
+    }
+
+    function isValidProductoEs(d) {
+      return d.keys().hasAll([
+          'ownerId', 'memberUids', 'nombre', 'categoria', 'precio_usd',
+          'stock', 'fotos', 'activo', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'memberUids', 'nombre', 'categoria', 'precio_usd',
+          'stock', 'colors', 'colores', 'fotos', 'activo', 'venta_individual',
+          'precio_dama_usd', 'precio_caballero_usd', 'sueltos_dama',
+          'sueltos_caballero', 'pieza_suelta', 'createdAt', 'updatedAt'
+        ])
+        && isValidNonEmptyString(d.ownerId, 128)
+        && isValidMemberUids(d)
+        && isValidNonEmptyString(d.nombre, 160)
+        && isValidNonEmptyString(d.categoria, 80)
+        && d.precio_usd is number && d.precio_usd >= 0 && d.precio_usd < 1000000
+        && d.stock is number && d.stock >= 0 && d.stock < 1000000
+        && (!('colors' in d) || d.colors == null || (d.colors is list && d.colors.size() <= 50))
+        && (!('colores' in d) || d.colores == null || (d.colores is list && d.colores.size() <= 50))
+        && d.fotos is list && d.fotos.size() <= 10
+        && d.activo is bool
+        && (!('venta_individual' in d) || d.venta_individual == null || d.venta_individual is bool)
+        && (!('precio_dama_usd' in d) || d.precio_dama_usd == null || (d.precio_dama_usd is number && d.precio_dama_usd >= 0 && d.precio_dama_usd < 1000000))
+        && (!('precio_caballero_usd' in d) || d.precio_caballero_usd == null || (d.precio_caballero_usd is number && d.precio_caballero_usd >= 0 && d.precio_caballero_usd < 1000000))
+        && (!('sueltos_dama' in d) || d.sueltos_dama == null || (d.sueltos_dama is int && d.sueltos_dama >= 0 && d.sueltos_dama < 100000))
+        && (!('sueltos_caballero' in d) || d.sueltos_caballero == null || (d.sueltos_caballero is int && d.sueltos_caballero >= 0 && d.sueltos_caballero < 100000))
+        && isValidOptionalString(d, 'pieza_suelta', 80)
+        && isValidTimestampField(d.createdAt)
+        && isValidTimestampField(d.updatedAt);
+    }
+
+    function isValidInvoice(d) {
+      return d.keys().hasAll([
+          'ownerId', 'memberUids', 'invoiceNumber', 'timestamp', 'customerName',
+          'rateType', 'rateValue', 'subtotalUsd', 'discountUsd', 'totalUsd', 'totalBs',
+          'paymentsJson', 'itemsJson', 'fiadoBalanceUsd', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'memberUids', 'invoiceNumber', 'timestamp', 'customerName',
+          'customerCedula', 'customerPhone', 'rateType', 'rateValue', 'subtotalUsd',
+          'discountUsd', 'totalUsd', 'totalBs', 'paymentsJson', 'itemsJson',
+          'fiadoBalanceUsd', 'changeUsd', 'changeBs', 'wholesale',
+          'wholesaleSavingsUsd', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidNonEmptyString(d.ownerId, 128)
+        && isValidMemberUids(d)
+        && isValidNonEmptyString(d.invoiceNumber, 40)
+        && d.timestamp is int && d.timestamp > 0
+        && isValidNonEmptyString(d.customerName, 140)
+        && isValidOptionalString(d, 'customerCedula', 40)
+        && isValidOptionalString(d, 'customerPhone', 40)
+        && d.rateType in ['BCV', 'BINANCE']
+        && d.rateValue is number && d.rateValue > 0 && d.rateValue < 1000000
+        && d.subtotalUsd is number && d.subtotalUsd >= 0 && d.subtotalUsd < 10000000
+        && d.discountUsd is number && d.discountUsd >= 0 && d.discountUsd < 10000000
+        && d.totalUsd is number && d.totalUsd >= 0 && d.totalUsd < 10000000
+        && d.totalBs is number && d.totalBs >= 0 && d.totalBs < 10000000000
+        && isValidString(d.paymentsJson, 20000)
+        && isValidString(d.itemsJson, 50000)
+        && d.fiadoBalanceUsd is number && d.fiadoBalanceUsd >= 0 && d.fiadoBalanceUsd < 10000000
+        && (!('changeUsd' in d) || d.changeUsd == null || (d.changeUsd is number && d.changeUsd >= 0))
+        && (!('changeBs' in d) || d.changeBs == null || (d.changeBs is number && d.changeBs >= 0))
+        && (!('wholesale' in d) || d.wholesale == null || d.wholesale is bool)
+        && (!('wholesaleSavingsUsd' in d) || d.wholesaleSavingsUsd == null || (d.wholesaleSavingsUsd is number && d.wholesaleSavingsUsd >= 0 && d.wholesaleSavingsUsd < 10000000))
+        && isValidOptionalString(d, 'notes', 600)
+        && isValidTimestampField(d.createdAt)
+        && isValidTimestampField(d.updatedAt);
+    }
+
+    function isValidQuote(d) {
+      return d.keys().hasAll([
+          'ownerId', 'memberUids', 'quoteNumber', 'timestamp', 'customerName',
+          'rateType', 'rateValue', 'subtotalUsd', 'discountUsd', 'totalUsd', 'totalBs',
+          'itemsJson', 'status', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'memberUids', 'quoteNumber', 'timestamp', 'customerName',
+          'customerCedula', 'customerPhone', 'rateType', 'rateValue', 'subtotalUsd',
+          'discountUsd', 'totalUsd', 'totalBs', 'itemsJson', 'status', 'notes',
+          'delivery', 'deliveryAddress', 'deliveryCostUsd', 'deliveryNote',
+          'validityText', 'wholesaleSavingsUsd', 'bcvTotalBs', 'binanceTotalBs',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidNonEmptyString(d.ownerId, 128)
+        && isValidMemberUids(d)
+        && isValidNonEmptyString(d.quoteNumber, 40)
+        && d.timestamp is int && d.timestamp > 0
+        && isValidNonEmptyString(d.customerName, 140)
+        && isValidOptionalString(d, 'customerCedula', 40)
+        && isValidOptionalString(d, 'customerPhone', 40)
+        && d.rateType in ['BCV', 'BINANCE']
+        && d.rateValue is number && d.rateValue > 0 && d.rateValue < 1000000
+        && d.subtotalUsd is number && d.subtotalUsd >= 0 && d.subtotalUsd < 10000000
+        && d.discountUsd is number && d.discountUsd >= 0 && d.discountUsd < 10000000
+        && d.totalUsd is number && d.totalUsd >= 0 && d.totalUsd < 10000000
+        && d.totalBs is number && d.totalBs >= 0 && d.totalBs < 10000000000
+        && isValidString(d.itemsJson, 50000)
+        && d.status in ['PENDING', 'CONVERTED']
+        && isValidOptionalString(d, 'notes', 600)
+        && (!('delivery' in d) || d.delivery == null || d.delivery is bool)
+        && isValidOptionalString(d, 'deliveryAddress', 240)
+        && (!('deliveryCostUsd' in d) || d.deliveryCostUsd == null || (d.deliveryCostUsd is number && d.deliveryCostUsd >= 0 && d.deliveryCostUsd < 1000000))
+        && isValidOptionalString(d, 'deliveryNote', 300)
+        && isValidOptionalString(d, 'validityText', 120)
+        && (!('wholesaleSavingsUsd' in d) || d.wholesaleSavingsUsd == null || (d.wholesaleSavingsUsd is number && d.wholesaleSavingsUsd >= 0 && d.wholesaleSavingsUsd < 10000000))
+        && (!('bcvTotalBs' in d) || d.bcvTotalBs == null || (d.bcvTotalBs is number && d.bcvTotalBs >= 0 && d.bcvTotalBs < 10000000000))
+        && (!('binanceTotalBs' in d) || d.binanceTotalBs == null || (d.binanceTotalBs is number && d.binanceTotalBs >= 0 && d.binanceTotalBs < 10000000000))
+        && isValidTimestampField(d.createdAt)
+        && isValidTimestampField(d.updatedAt);
+    }
+
+    function isValidFiado(d) {
+      return d.keys().hasAll([
+          'ownerId', 'memberUids', 'customerName', 'invoiceNumber',
+          'initialDebtUsd', 'balanceUsd', 'paymentsJson', 'createdAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'memberUids', 'customerName', 'customerCedula', 'customerPhone',
+          'invoiceNumber', 'initialDebtUsd', 'balanceUsd', 'lastPaymentAt',
+          'paymentsJson', 'createdAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && isValidNonEmptyString(d.ownerId, 128)
+        && isValidMemberUids(d)
+        && isValidNonEmptyString(d.customerName, 140)
+        && isValidOptionalString(d, 'customerCedula', 40)
+        && isValidOptionalString(d, 'customerPhone', 40)
+        && isValidNonEmptyString(d.invoiceNumber, 40)
+        && d.initialDebtUsd is number && d.initialDebtUsd >= 0 && d.initialDebtUsd < 10000000
+        && d.balanceUsd is number && d.balanceUsd >= 0 && d.balanceUsd < 10000000
+        && (!('lastPaymentAt' in d) || d.lastPaymentAt == null || d.lastPaymentAt is int)
+        && isValidString(d.paymentsJson, 30000)
+        && d.createdAtMillis is int && d.createdAtMillis > 0
+        && isValidTimestampField(d.createdAt)
+        && isValidTimestampField(d.updatedAt);
+    }
+
+    function isValidExpense(d) {
+      return d.keys().hasAll([
+          'ownerId', 'memberUids', 'timestamp', 'description',
+          'amountUsd', 'amountBs', 'usdCurrency', 'category', 'paymentMethod',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'memberUids', 'timestamp', 'description',
+          'amountUsd', 'amountBs', 'usdCurrency', 'category', 'paymentMethod',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidNonEmptyString(d.ownerId, 128)
+        && isValidMemberUids(d)
+        && d.timestamp is int && d.timestamp > 0
+        && isValidNonEmptyString(d.description, 240)
+        && d.amountUsd is number && d.amountUsd >= 0 && d.amountUsd < 10000000
+        && d.amountBs is number && d.amountBs >= 0 && d.amountBs < 10000000000
+        && d.usdCurrency is bool
+        && isValidNonEmptyString(d.category, 80)
+        && isValidNonEmptyString(d.paymentMethod, 80)
+        && isValidTimestampField(d.createdAt)
+        && isValidTimestampField(d.updatedAt);
+    }
+
+    function isValidCustomer(d) {
+      return d.keys().hasAll([
+          'ownerId', 'memberUids', 'name', 'wholesale', 'updatedAtMillis',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'ownerId', 'memberUids', 'name', 'cedula', 'phone', 'wholesale',
+          'notes', 'updatedAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && isValidNonEmptyString(d.ownerId, 128)
+        && isValidMemberUids(d)
+        && isValidNonEmptyString(d.name, 140)
+        && isValidOptionalString(d, 'cedula', 40)
+        && isValidOptionalString(d, 'phone', 40)
+        && d.wholesale is bool
+        && isValidOptionalString(d, 'notes', 400)
+        && d.updatedAtMillis is int && d.updatedAtMillis > 0
+        && isValidTimestampField(d.createdAt)
+        && isValidTimestampField(d.updatedAt);
+    }
+
+    match /stores/{storeId} {
+      allow get: if isSignedIn() && isValidId(storeId) && isMember(existing());
+      allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+      allow create: if isSignedIn() && isValidId(storeId)
+        && incoming().ownerId == request.auth.uid
+        && isValidStoreConfig(incoming());
+      allow update: if isSignedIn() && isValidId(storeId)
+        && isMember(existing())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberUids', 'storeName', 'rif', 'address', 'phone', 'thankYouMessage',
+          'bcvRate', 'binanceRate', 'bcvSource', 'binanceSource',
+          'defaultRateType', 'nextInvoiceSeq', 'customCategories',
+          'deliveryZonesJson', 'updatedAt'
+        ])
+        && isValidStoreConfig(incoming());
+      allow delete: if isOwner(existing()) && isValidId(storeId);
+
+      match /products/{productId} {
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(productId) && isMember(existing());
+        allow list: if isSignedIn() && isValidId(storeId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() && isValidId(storeId) && isValidId(productId)
+          && incoming().ownerId == request.auth.uid
+          && isValidProduct(incoming());
+        allow update: if isSignedIn() && isValidId(storeId) && isValidId(productId)
+          && isMember(existing())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'memberUids', 'localId', 'name', 'sku', 'barcode', 'category',
+            'costUsd', 'priceUsd', 'divisaPriceUsd', 'minStock', 'notes',
+            'drawableResName', 'imageBase64', 'singleStock', 'singleStockQty',
+            'stock', 'colors', 'variantsJson', 'wholesaleMinQty', 'wholesalePriceUsd',
+            'wholesaleDiscountPct', 'allowIndividualSale', 'damaPriceUsd',
+            'caballeroPriceUsd', 'looseDamaQty', 'looseCaballeroQty',
+            'stockDecimal', 'isActive', 'updatedAt'
+          ])
+          && isValidProduct(incoming());
+        allow delete: if isMember(existing()) && isValidId(storeId) && isValidId(productId);
+      }
+
+      match /productos/{productId} {
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(productId) && isMember(existing());
+        allow list: if isSignedIn() && isValidId(storeId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() && isValidId(storeId) && isValidId(productId)
+          && incoming().ownerId == request.auth.uid
+          && isValidProductoEs(incoming());
+        allow update: if isSignedIn() && isValidId(storeId) && isValidId(productId)
+          && isMember(existing())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'memberUids', 'nombre', 'categoria', 'precio_usd', 'stock',
+            'colors', 'colores', 'fotos', 'activo', 'venta_individual',
+            'precio_dama_usd', 'precio_caballero_usd', 'sueltos_dama',
+            'sueltos_caballero', 'pieza_suelta', 'updatedAt'
+          ])
+          && isValidProductoEs(incoming());
+        allow delete: if isMember(existing()) && isValidId(storeId) && isValidId(productId);
+      }
+
+      match /invoices/{invoiceId} {
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(invoiceId) && isMember(existing());
+        allow list: if isSignedIn() && isValidId(storeId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() && isValidId(storeId) && isValidId(invoiceId)
+          && incoming().ownerId == request.auth.uid
+          && isValidInvoice(incoming());
+        allow update: if isSignedIn() && isValidId(storeId) && isValidId(invoiceId)
+          && isMember(existing())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'memberUids', 'customerName', 'customerCedula', 'customerPhone',
+            'fiadoBalanceUsd', 'paymentsJson', 'wholesale',
+            'wholesaleSavingsUsd', 'notes', 'updatedAt'
+          ])
+          && isValidInvoice(incoming());
+        allow delete: if isOwner(existing()) && isValidId(storeId) && isValidId(invoiceId);
+      }
+
+      match /quotes/{quoteId} {
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(quoteId) && isMember(existing());
+        allow list: if isSignedIn() && isValidId(storeId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() && isValidId(storeId) && isValidId(quoteId)
+          && incoming().ownerId == request.auth.uid
+          && isValidQuote(incoming());
+        allow update: if isSignedIn() && isValidId(storeId) && isValidId(quoteId)
+          && isMember(existing())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'memberUids', 'customerName', 'customerCedula', 'customerPhone',
+            'rateType', 'rateValue', 'subtotalUsd', 'discountUsd', 'totalUsd',
+            'totalBs', 'itemsJson', 'status', 'notes', 'delivery',
+            'deliveryAddress', 'deliveryCostUsd', 'deliveryNote',
+            'validityText', 'wholesaleSavingsUsd', 'bcvTotalBs',
+            'binanceTotalBs', 'updatedAt'
+          ])
+          && isValidQuote(incoming());
+        allow delete: if isMember(existing()) && isValidId(storeId) && isValidId(quoteId);
+      }
+
+      match /fiados/{fiadoId} {
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(fiadoId) && isMember(existing());
+        allow list: if isSignedIn() && isValidId(storeId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() && isValidId(storeId) && isValidId(fiadoId)
+          && incoming().ownerId == request.auth.uid
+          && isValidFiado(incoming());
+        allow update: if isSignedIn() && isValidId(storeId) && isValidId(fiadoId)
+          && isMember(existing())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'memberUids', 'customerName', 'customerCedula', 'customerPhone',
+            'balanceUsd', 'lastPaymentAt', 'paymentsJson', 'updatedAt'
+          ])
+          && isValidFiado(incoming());
+        allow delete: if isOwner(existing()) && isValidId(storeId) && isValidId(fiadoId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(expenseId) && isMember(existing());
+        allow list: if isSignedIn() && isValidId(storeId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() && isValidId(storeId) && isValidId(expenseId)
+          && incoming().ownerId == request.auth.uid
+          && isValidExpense(incoming());
+        allow update: if isSignedIn() && isValidId(storeId) && isValidId(expenseId)
+          && isMember(existing())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'memberUids', 'timestamp', 'description', 'amountUsd', 'amountBs',
+            'usdCurrency', 'category', 'paymentMethod', 'updatedAt'
+          ])
+          && isValidExpense(incoming());
+        allow delete: if isMember(existing()) && isValidId(storeId) && isValidId(expenseId);
+      }
+
+      match /customers/{customerId} {
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(customerId) && isMember(existing());
+        allow list: if isSignedIn() && isValidId(storeId) && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() && isValidId(storeId) && isValidId(customerId)
+          && incoming().ownerId == request.auth.uid
+          && isValidCustomer(incoming());
+        allow update: if isSignedIn() && isValidId(storeId) && isValidId(customerId)
+          && isMember(existing())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'memberUids', 'name', 'cedula', 'phone', 'wholesale',
+            'notes', 'updatedAtMillis', 'updatedAt'
+          ])
+          && isValidCustomer(incoming());
+        allow delete: if isMember(existing()) && isValidId(storeId) && isValidId(customerId);
+      }
+    }
+  }
+}

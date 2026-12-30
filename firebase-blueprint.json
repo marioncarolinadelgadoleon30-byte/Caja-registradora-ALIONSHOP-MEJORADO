@@ -1,0 +1,251 @@
+{
+  "entities": {
+    "StoreConfig": {
+      "title": "StoreConfig",
+      "description": "Configuration, exchange rates, custom categories, and invoice counter for the AlionShop store (default doc: alionshop_principal).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the store owner" },
+        "memberUids": { "type": "array", "description": "Authorized member UIDs for this store", "items": { "type": "string" } },
+        "storeName": { "type": "string" },
+        "rif": { "type": "string" },
+        "address": { "type": "string" },
+        "phone": { "type": "string" },
+        "thankYouMessage": { "type": "string" },
+        "bcvRate": { "type": "number" },
+        "binanceRate": { "type": "number" },
+        "bcvSource": { "type": "string" },
+        "binanceSource": { "type": "string" },
+        "defaultRateType": { "type": "string", "enum": ["BCV", "BINANCE"] },
+        "nextInvoiceSeq": { "type": "integer" },
+        "customCategories": { "type": "array", "items": { "type": "string" } },
+        "deliveryZonesJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberUids", "storeName", "bcvRate", "binanceRate", "defaultRateType", "nextInvoiceSeq", "customCategories", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory product with total stock and optional per-SKU wholesale pricing rules.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "localId": { "type": "integer" },
+        "name": { "type": "string" },
+        "sku": { "type": "string" },
+        "barcode": { "type": "string" },
+        "category": { "type": "string" },
+        "costUsd": { "type": "number" },
+        "priceUsd": { "type": "number" },
+        "divisaPriceUsd": { "type": "number" },
+        "minStock": { "type": "integer" },
+        "notes": { "type": "string" },
+        "drawableResName": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "singleStock": { "type": "boolean" },
+        "singleStockQty": { "type": "integer" },
+        "stock": { "type": "number", "description": "Single numeric total stock (supports 0.5 watch sets)" },
+        "colors": { "type": "array", "items": { "type": "string" }, "description": "Selected color names without per-color stock" },
+        "variantsJson": { "type": "string" },
+        "wholesaleMinQty": { "type": "integer" },
+        "wholesalePriceUsd": { "type": "number" },
+        "wholesaleDiscountPct": { "type": "number" },
+        "allowIndividualSale": { "type": "boolean" },
+        "damaPriceUsd": { "type": "number" },
+        "caballeroPriceUsd": { "type": "number" },
+        "looseDamaQty": { "type": "integer" },
+        "looseCaballeroQty": { "type": "integer" },
+        "stockDecimal": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberUids", "name", "category", "costUsd", "priceUsd", "minStock", "singleStock", "singleStockQty", "variantsJson", "createdAt", "updatedAt"]
+    },
+    "ProductoEs": {
+      "title": "ProductoEs",
+      "description": "Mirrored Spanish-schema product document in 'productos' collection synced on every create, edit, and sale (including 0.5-set watch deductions).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "nombre": { "type": "string" },
+        "categoria": { "type": "string" },
+        "precio_usd": { "type": "number" },
+        "stock": { "type": "number", "description": "Single numeric total stock (supports 0.5 watch sets)" },
+        "colors": { "type": "array", "items": { "type": "string" }, "description": "Selected available color names without per-color stock" },
+        "colores": { "type": "array", "items": { "type": "object" } },
+        "fotos": { "type": "array", "items": { "type": "string" } },
+        "activo": { "type": "boolean" },
+        "venta_individual": { "type": "boolean" },
+        "precio_dama_usd": { "type": "number" },
+        "precio_caballero_usd": { "type": "number" },
+        "sueltos_dama": { "type": "integer" },
+        "sueltos_caballero": { "type": "integer" },
+        "pieza_suelta": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberUids", "nombre", "categoria", "precio_usd", "stock", "fotos", "activo", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Completed POS sale invoice with items, payments JSON payloads, and wholesale metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "invoiceNumber": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "customerName": { "type": "string" },
+        "customerCedula": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "rateType": { "type": "string", "enum": ["BCV", "BINANCE"] },
+        "rateValue": { "type": "number" },
+        "subtotalUsd": { "type": "number" },
+        "discountUsd": { "type": "number" },
+        "totalUsd": { "type": "number" },
+        "totalBs": { "type": "number" },
+        "paymentsJson": { "type": "string" },
+        "itemsJson": { "type": "string" },
+        "fiadoBalanceUsd": { "type": "number" },
+        "changeUsd": { "type": "number" },
+        "changeBs": { "type": "number" },
+        "wholesale": { "type": "boolean" },
+        "wholesaleSavingsUsd": { "type": "number" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberUids", "invoiceNumber", "timestamp", "customerName", "rateType", "rateValue", "subtotalUsd", "discountUsd", "totalUsd", "totalBs", "paymentsJson", "itemsJson", "fiadoBalanceUsd", "createdAt", "updatedAt"]
+    },
+    "Quote": {
+      "title": "Quote",
+      "description": "Customer budget/quote (cotización) including optional delivery and dual-rate totals.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "quoteNumber": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "customerName": { "type": "string" },
+        "customerCedula": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "rateType": { "type": "string", "enum": ["BCV", "BINANCE"] },
+        "rateValue": { "type": "number" },
+        "subtotalUsd": { "type": "number" },
+        "discountUsd": { "type": "number" },
+        "totalUsd": { "type": "number" },
+        "totalBs": { "type": "number" },
+        "itemsJson": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "CONVERTED"] },
+        "notes": { "type": "string" },
+        "delivery": { "type": "boolean" },
+        "deliveryAddress": { "type": "string" },
+        "deliveryCostUsd": { "type": "number" },
+        "deliveryNote": { "type": "string" },
+        "validityText": { "type": "string" },
+        "wholesaleSavingsUsd": { "type": "number" },
+        "bcvTotalBs": { "type": "number" },
+        "binanceTotalBs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberUids", "quoteNumber", "timestamp", "customerName", "rateType", "rateValue", "subtotalUsd", "discountUsd", "totalUsd", "totalBs", "itemsJson", "status", "createdAt", "updatedAt"]
+    },
+    "FiadoAccount": {
+      "title": "FiadoAccount",
+      "description": "Customer credit receivable account with payment history JSON.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "customerName": { "type": "string" },
+        "customerCedula": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "initialDebtUsd": { "type": "number" },
+        "balanceUsd": { "type": "number" },
+        "lastPaymentAt": { "type": "integer" },
+        "paymentsJson": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberUids", "customerName", "invoiceNumber", "initialDebtUsd", "balanceUsd", "paymentsJson", "createdAtMillis", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Store operating expense recorded in Finanzas / Caja.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "timestamp": { "type": "integer" },
+        "description": { "type": "string" },
+        "amountUsd": { "type": "number" },
+        "amountBs": { "type": "number" },
+        "usdCurrency": { "type": "boolean" },
+        "category": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberUids", "timestamp", "description", "amountUsd", "amountBs", "usdCurrency", "category", "paymentMethod", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Store customer directory entry with wholesale (mayorista) flag.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "name": { "type": "string" },
+        "cedula": { "type": "string" },
+        "phone": { "type": "string" },
+        "wholesale": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "updatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memberUids", "name", "wholesale", "updatedAtMillis", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/StoreConfig" },
+      "description": "Main store configuration, rates, sources, custom categories, delivery zones, and sequence counter."
+    },
+    "/stores/{storeId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Store inventory products with total stock, optional set/individual pricing, and wholesale rules."
+    },
+    "/stores/{storeId}/productos/{productId}": {
+      "schema": { "$ref": "#/entities/ProductoEs" },
+      "description": "Immediately synced inventory collection with Spanish schema (nombre, categoria, precio_usd, stock, colores, fotos, activo)."
+    },
+    "/stores/{storeId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Completed sales invoices."
+    },
+    "/stores/{storeId}/quotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/Quote" },
+      "description": "Saved budgets/quotes and delivery quotes without inventory deduction."
+    },
+    "/stores/{storeId}/fiados/{fiadoId}": {
+      "schema": { "$ref": "#/entities/FiadoAccount" },
+      "description": "Customer credit (fiado) accounts and payments."
+    },
+    "/stores/{storeId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Business expense records."
+    },
+    "/stores/{storeId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customers and wholesale (mayorista) accounts."
+    }
+  }
+}

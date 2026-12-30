@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AlionShop</string>
+    <string name="offline_ready_badge">Modo Offline Listo</string>
+    <string name="online_synced_badge">En línea · Offline Listo</string>
+    <string name="tab_inventory">Inventario</string>
+    <string name="tab_pos">Ventas</string>
+    <string name="tab_fiado">Fiado</string>
+    <string name="tab_invoices">Finanzas</string>
+    <string name="tab_cash">Más</string>
+    <string name="currency_bcv">BCV</string>
+    <string name="currency_binance">Binance</string>
+    <string name="search_pos_hint">Buscar producto, SKU o código...</string>
+    <string name="scan_barcode_desc">Escanear código de barras</string>
+    <string name="low_stock_tab">Por agotarse</string>
+    <string name="register_payment">Registrar Abono</string>
+    <string name="collect_whatsapp">Cobrar por WhatsApp</string>
+    <string name="send_whatsapp">Enviar por WhatsApp</string>
+    <string name="print_ticket">Imprimir Ticket / PDF</string>
+    <string name="download_image_pdf">Descargar Imagen / PDF</string>
+    <string name="delete_demo_data">Borrar datos de prueba</string>
+</resources>
